@@ -13,6 +13,8 @@ export interface ToolSet {
     hypothesis_test: ToolDefinition;
     sample_size: ToolDefinition;
     two_sample_test: ToolDefinition;
+    variance_ratio: ToolDefinition;
+    effect_size: ToolDefinition;
 }
 export declare function buildProbstatTools(): ToolSet;
 //# sourceMappingURL=tools.d.ts.map

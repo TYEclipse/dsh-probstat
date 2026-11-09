@@ -9,17 +9,21 @@ import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import {
   confidenceInterval,
   distCalc,
+  effectSize,
   eventProbability,
   hypothesisTest,
   sampleSize,
   twoSampleTest,
+  varianceRatio,
   zScore,
   type ConfidenceResult,
   type DistCalcResult,
+  type EffectSizeResult,
   type EventResult,
   type HypothesisResult,
   type SampleSizeResult,
   type TwoSampleResult,
+  type VarianceRatioResult,
   type ZScoreResult,
 } from './core.ts'
 
@@ -31,6 +35,8 @@ export interface ToolSet {
   hypothesis_test: ToolDefinition
   sample_size: ToolDefinition
   two_sample_test: ToolDefinition
+  variance_ratio: ToolDefinition
+  effect_size: ToolDefinition
 }
 
 function fmt(value: number): string {
@@ -118,6 +124,46 @@ function renderSampleSize(value: unknown): string {
   if (v.nExact !== undefined) lines.push(`exact (uncorrected) n: ${fmt(v.nExact)}`)
   if (v.assumedP !== undefined) lines.push(`assumed proportion p: ${fmt(v.assumedP)}`)
   lines.push(`critical value: ${fmt(v.criticalValue!)}`)
+  if (v.note !== undefined) lines.push(`note: ${v.note}`)
+  return lines.join('\n')
+}
+
+function renderVarianceRatio(value: unknown): string {
+  const v = value as VarianceRatioResult
+  if (!v.valid) return `variance_ratio failed: ${v.error}`
+  const lines: string[] = [
+    `variance ratio — F(${fmt(v.df1!)}, ${fmt(v.df2!)}), ${v.tail} tail, alpha = ${fmt(v.alpha!)}`,
+  ]
+  lines.push(`variance ratio (sd1^2 / sd2^2): ${fmt(v.ratio!)}`)
+  lines.push(`p-values: two-sided ${fmt(v.pValueTwoSided!)} | left ${fmt(v.pValueLeft!)} | right ${fmt(v.pValueRight!)}`)
+  lines.push(`critical values: lower ${fmt(v.criticalValueLower!)} | upper ${fmt(v.criticalValueUpper!)}`)
+  lines.push(`p-value (${v.tail}): ${fmt(v.pValue!)} | critical value (${v.tail}): ${fmt(v.criticalValue!)}`)
+  lines.push(v.reject
+    ? `decision: reject equal variances at alpha = ${fmt(v.alpha!)}`
+    : `decision: do not reject equal variances at alpha = ${fmt(v.alpha!)}`)
+  lines.push(`guidance: ${v.guidance === 'welch' ? 'use mean_welch (unequal variances)' : 'pooled is defensible, but Welch is the safer default'}`)
+  if (v.note !== undefined) lines.push(`note: ${v.note}`)
+  return lines.join('\n')
+}
+
+function renderEffectSize(value: unknown): string {
+  const v = value as EffectSizeResult
+  if (!v.valid) return `effect_size failed: ${v.error}`
+  const lines: string[] = [
+    `Cohen's d (group 1 minus group 2) — ${fmt((v.conf ?? 0.95) * 100)}% interval, df = ${fmt(v.df!)}`,
+  ]
+  lines.push(`difference: ${fmt(v.difference!)} | pooled sd: ${fmt(v.pooledSd!)}`)
+  lines.push(`d: ${fmt(v.cohensD!)} | Hedges g: ${fmt(v.hedgesG!)} (small-sample correction ${fmt(v.correction!)})`)
+  lines.push(`standard error of d: ${fmt(v.standardError!)} | critical value: ${fmt(v.criticalValue!)}`)
+  lines.push(`interval: [${fmt(v.lower!)} , ${fmt(v.upper!)}]`)
+  lines.push(`common-language effect size: ${fmt(v.commonLanguageEffectSize!)}`)
+  lines.push(`magnitude (Cohen's conventions): ${v.magnitude!}`)
+  if (v.equivalenceMargin !== undefined && v.tostP !== undefined) {
+    lines.push(`equivalence within +/-${fmt(v.equivalenceMargin)}: TOST p = ${fmt(v.tostP)} (lower ${fmt(v.tostLower!)} | upper ${fmt(v.tostUpper!)})`)
+    lines.push(v.equivalent
+      ? `decision: equivalent at alpha = ${fmt(v.alpha ?? 0.05)}`
+      : `decision: equivalence not established at alpha = ${fmt(v.alpha ?? 0.05)}`)
+  }
   if (v.note !== undefined) lines.push(`note: ${v.note}`)
   return lines.join('\n')
 }
@@ -555,5 +601,141 @@ export function buildProbstatTools(): ToolSet {
     },
   })
 
-  return { dist_calc, z_score, confidence_interval, event_probability, hypothesis_test, sample_size, two_sample_test }
+  const variance_ratio = defineTool({
+    name: 'variance_ratio',
+    description: 'F test on the ratio of two sample variances — the check that decides whether a two-sample t test '
+      + 'should use the pooled (equal-variance) or the Welch (unequal-variance) route. Give both group spreads '
+      + '(sd1, sd2) and both sample sizes (n1, n2, each >= 2); optional alpha (default 0.05) and tail '
+      + '("two-sided" default, "left", "right"). Returns the variance ratio sd1^2/sd2^2, both dfs, all three '
+      + 'p-values, the two-sided critical bounds, the decision and a guidance field naming the t route the data '
+      + 'argue for. A non-significant result is NOT evidence of equal variances — the tool says so instead of '
+      + 'letting the reader over-read it.',
+    parameters: {
+      sd1: { type: 'number', required: true, description: 'Sample standard deviation of group 1, > 0.' },
+      sd2: { type: 'number', required: true, description: 'Sample standard deviation of group 2, > 0.' },
+      n1: { type: 'number', required: true, description: 'Sample size of group 1, integer >= 2.' },
+      n2: { type: 'number', required: true, description: 'Sample size of group 2, integer >= 2.' },
+      alpha: { type: 'number', description: 'Significance level in (0, 1) (default 0.05).' },
+      tail: { type: 'string', enum: ['two-sided', 'left', 'right'], description: 'Which p-value to report (default two-sided).' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          valid: { type: 'boolean', required: true },
+          ratio: { type: 'number' },
+          n1: { type: 'number' },
+          n2: { type: 'number' },
+          df1: { type: 'number' },
+          df2: { type: 'number' },
+          tail: { type: 'string' },
+          pValue: { type: 'number' },
+          pValueTwoSided: { type: 'number' },
+          pValueLeft: { type: 'number' },
+          pValueRight: { type: 'number' },
+          criticalValue: { type: 'number' },
+          criticalValueLower: { type: 'number' },
+          criticalValueUpper: { type: 'number' },
+          alpha: { type: 'number' },
+          reject: { type: 'boolean' },
+          guidance: { type: 'string' },
+          note: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args: unknown, value: unknown) => [{ type: 'text', text: renderVarianceRatio(value) }],
+    },
+    async execute(args: {
+      sd1: number
+      sd2: number
+      n1: number
+      n2: number
+      alpha?: number
+      tail?: string
+    }): Promise<VarianceRatioResult> {
+      return varianceRatio(args as Parameters<typeof varianceRatio>[0])
+    },
+  })
+
+  const effect_size = defineTool({
+    name: 'effect_size',
+    description: 'Standardised mean difference (Cohen\'s d) between two independent groups, with the interval that '
+      + 'says how precise it is — the number a p-value cannot give you. Give both group summaries (mean1, mean2) '
+      + 'and (sd1, n1) / (sd2, n2) with n >= 2; optional conf (default 0.95) and, to run an equivalence test, '
+      + 'equivalenceMargin (a positive margin in the units of the means) with alpha (default 0.05). Returns the raw '
+      + 'difference, the pooled sd, d, Hedges g (small-sample correction), the d interval (large-sample '
+      + 'normal-approximation), the common-language effect size (probability that a random draw from group 1 '
+      + 'exceeds one from group 2), Cohen\'s conventional magnitude label, and — with a margin — the two one-sided '
+      + 'TOST p-values and the equivalence decision.',
+    parameters: {
+      mean1: { type: 'number', required: true, description: 'Mean of group 1.' },
+      mean2: { type: 'number', required: true, description: 'Mean of group 2.' },
+      sd1: { type: 'number', required: true, description: 'Sample standard deviation of group 1, > 0.' },
+      sd2: { type: 'number', required: true, description: 'Sample standard deviation of group 2, > 0.' },
+      n1: { type: 'number', required: true, description: 'Sample size of group 1, integer >= 2.' },
+      n2: { type: 'number', required: true, description: 'Sample size of group 2, integer >= 2.' },
+      conf: { type: 'number', description: 'Confidence level for the interval, in (0, 1) (default 0.95).' },
+      equivalenceMargin: { type: 'number', description: 'Positive equivalence margin in the units of the means; providing it runs the TOST test.' },
+      alpha: { type: 'number', description: 'Significance level for the equivalence decision, in (0, 1) (default 0.05).' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          valid: { type: 'boolean', required: true },
+          mean1: { type: 'number' },
+          mean2: { type: 'number' },
+          difference: { type: 'number' },
+          pooledSd: { type: 'number' },
+          df: { type: 'number' },
+          cohensD: { type: 'number' },
+          hedgesG: { type: 'number' },
+          correction: { type: 'number' },
+          conf: { type: 'number' },
+          standardError: { type: 'number' },
+          criticalValue: { type: 'number' },
+          lower: { type: 'number' },
+          upper: { type: 'number' },
+          commonLanguageEffectSize: { type: 'number' },
+          magnitude: { type: 'string' },
+          equivalenceMargin: { type: 'number' },
+          tostLower: { type: 'number' },
+          tostUpper: { type: 'number' },
+          tostP: { type: 'number' },
+          equivalent: { type: 'boolean' },
+          alpha: { type: 'number' },
+          note: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args: unknown, value: unknown) => [{ type: 'text', text: renderEffectSize(value) }],
+    },
+    async execute(args: {
+      mean1: number
+      mean2: number
+      sd1: number
+      sd2: number
+      n1: number
+      n2: number
+      conf?: number
+      equivalenceMargin?: number
+      alpha?: number
+    }): Promise<EffectSizeResult> {
+      return effectSize(args)
+    },
+  })
+
+  return {
+    dist_calc,
+    z_score,
+    confidence_interval,
+    event_probability,
+    hypothesis_test,
+    sample_size,
+    two_sample_test,
+    variance_ratio,
+    effect_size,
+  }
 }

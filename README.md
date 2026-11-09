@@ -1,8 +1,8 @@
 # dsh-probstat
 
-Deterministic probability & statistical-inference math for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`). Seven zero-runtime-dependency tools that replace the math agents get wrong most often: hallucinated z-table values, distribution cdf/quantile errors, wrong critical values, sloppy compound-event identities, mis-recalled test decisions, guessed study sizes and hand-waved A/B comparisons.
+Deterministic probability & statistical-inference math for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`). Nine zero-runtime-dependency tools that replace the math agents get wrong most often: hallucinated z-table values, distribution cdf/quantile errors, wrong critical values, sloppy compound-event identities, mis-recalled test decisions, guessed study sizes, hand-waved A/B comparisons, "the variances look close enough" and "the effect is big" said without a number.
 
-中文简介：DeepSeek Harness 概率与统计推断数学工具箱——分布计算（正态/二项/泊松/指数/均匀/几何的 pdf/cdf/生存函数/分位数/统计量）、标准正态 z 表换算、置信区间（均值 z/t + 比例 Wilson）、事件概率恒等式（并/交/条件/贝叶斯）、单样本假设检验（均值 z/t + 比例）、目标误差所需样本量（Wald / Wilson）、双样本检验（均值 z/Welch/合并方差 + 双比例）。零运行时依赖，纯确定性计算。
+中文简介：DeepSeek Harness 概率与统计推断数学工具箱——分布计算（正态/二项/泊松/指数/均匀/几何的 pdf/cdf/生存函数/分位数/统计量）、标准正态 z 表换算、置信区间（均值 z/t + 比例 Wilson）、事件概率恒等式（并/交/条件/贝叶斯）、单样本假设检验（均值 z/t + 比例）、目标误差所需样本量（Wald / Wilson）、双样本检验（均值 z/Welch/合并方差 + 双比例）、方差比 F 检验（该走 Welch 还是合并方差）、效应量（Cohen's d + 区间 + CLES + TOST 等效性检验）。零运行时依赖，纯确定性计算。
 
 ## Install
 
@@ -21,6 +21,8 @@ dsh plugin --profile web add github:TYEclipse/dsh-probstat
 | `hypothesis_test` | one-sample z / t / proportion tests with p-values and the decision |
 | `sample_size` | sample size for a target margin of error (mean, proportion) |
 | `two_sample_test` | two-group comparisons: difference of means (z / Welch / pooled) and of proportions |
+| `variance_ratio` | F test on two sample variances — pooled or Welch for the t test? |
+| `effect_size` | Cohen's d, its interval, CLES and a TOST equivalence test |
 
 ### dist_calc
 
@@ -86,6 +88,25 @@ Two independent groups. Kinds: `mean_z` (difference of means, **known** populati
 
 Welch is the right default when the variances were not designed to be equal; pick `mean_pooled` only when equal variances are a stated assumption. The Welch df is reported unrounded — rounding it to an integer silently changes the p-value. The proportion kind flags a shaky approximation (smallest expected cell < 5) instead of hiding it.
 
+### variance_ratio
+
+The F test on `sd1² / sd2²` — the check behind the sentence "the variances were about the same, so I used the pooled t test". Give both spreads and both sample sizes (each `n >= 2`); optional `alpha` (default `0.05`) and `tail` (`two-sided` default, `left`, `right`). One-sided calls put the whole alpha in one tail, so the critical bound differs from the two-sided one — both are reported.
+
+- `sd1: 1.1, sd2: 0.9, n1: 12, n2: 15` → F(11, 14) `1.4938272`, two-sided p `0.47360638`, bounds `[0.29772447, 3.0945898]` → do not reject equal variances
+- `sd1: 2, sd2: 1, n1: 20, n2: 20` → F(19, 19) `4`, two-sided p `0.0040359154` → reject; guidance `mean_welch`
+
+`guidance` names the two-sample t route the data argue for, and it deliberately does **not** call a non-significant F test proof of equal variances: the F test assumes both samples are normal and has little power at small n, so the note says so and still recommends Welch as the safe default. Use the verdict as "the pooled route is defensible", never as "the variances are equal".
+
+### effect_size
+
+Cohen's d for two independent groups with the interval that says how precise it is — the number a p-value cannot give you. Give `mean1`, `mean2`, `sd1`, `sd2`, `n1`, `n2` (each `n >= 2`); optional `conf` (default `0.95`), and `equivalenceMargin` (positive, in the units of the means) plus `alpha` (default `0.05`) to run an equivalence test. Returns the raw difference, the pooled sd, d, Hedges g (small-sample correction), the d interval, the common-language effect size (probability that a random draw from group 1 exceeds one from group 2) and Cohen's conventional magnitude label.
+
+- `mean1: 5.2, mean2: 4.6, sd1: 1.1, sd2: 0.9, n1: 12, n2: 15` → d `0.60424462`, Hedges g `0.58593418`, 95% interval `[-0.1717658, 1.380255]`, CLES `0.66540697`, magnitude `medium` — note that the interval still spans 0, i.e. "medium-sized but imprecise", not "significant"
+- `mean1: 0.05, mean2: 0, sd1: 1, sd2: 1, n1: 50, n2: 50, equivalenceMargin: 0.5` → TOST p `0.013342614` (lower `0.003548887`, upper `0.013342614`) → equivalent at 0.05
+- `mean1: 0.6, mean2: 0, sd1: 1, sd2: 1, n1: 12, n2: 15, equivalenceMargin: 0.5` → the same margin is **not** established (p `0.60081641`)
+
+Two boundaries worth knowing: a small p-value answers "is there an effect", while d answers "how big", and neither answers "is it big enough to ignore" — that is the equivalence test's job, and it needs a margin you choose. The interval around d is the large-sample normal approximation, so it is optimistic at small n; the TOST is run on the **raw mean difference**, so `equivalenceMargin` is in the units of the means, not in d.
+
 ## Numerics & precision
 
 - Normal cdf: Abramowitz & Stegun 7.1.26 erf fit, absolute error ≤ 1.5e-7 (far beyond published 4-decimal z-tables).
@@ -95,6 +116,8 @@ Welch is the right default when the variances were not designed to be equal; pic
 - Exponential / uniform / geometric: closed forms.
 - Hypothesis tests: p-values from the same cdf primitives; critical values via the quantile functions. Wilson sample size: binary search on a half-width that is strictly decreasing in n.
 - Two-sample tests: the Welch–Satterthwaite df is used as-is (fractional), never rounded; the pooled kind reports its pooled variance so the assumption is checkable.
+- F distribution: `P(F ≤ x) = I_y(df1/2, df2/2)` with `y = df1·x/(df1·x + df2)`, i.e. the same regularized incomplete beta the t distribution uses; critical values by bisection. Cross-checked against published F-table values (F(0.95; 2, 10) = 4.102821, F(0.95; 5, 20) = 2.710890, F(0.95; 1, 1) = 161.4476).
+- Effect size: d is the difference over the pooled sd; the interval is the large-sample normal approximation (`SE(d) = √((n1+n2)/(n1·n2) + d²/(2(n1+n2)))`), Hedges g applies the `1 − 3/(4·df − 1)` correction, and the equivalence test is a TOST on the raw difference with two one-sided t-tests at the pooled df.
 - All validation errors return `valid: false` with an explanatory `error` string; no tool ever throws on bad numeric input.
 
 ## Development
@@ -102,7 +125,7 @@ Welch is the right default when the variances were not designed to be equal; pic
 ```bash
 pnpm install
 pnpm build
-pnpm test   # 59 tests; anchors from test/oracle/anchors.py (independent Python oracle)
+pnpm test   # 70 tests; anchors from test/oracle/anchors.py (independent Python oracle)
 pnpm lint
 ```
 

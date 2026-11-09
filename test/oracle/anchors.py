@@ -682,9 +682,170 @@ two['proportion 1/20 vs 2/20 statistic'] = _tqs['statistic']
 two['proportion 1/20 vs 2/20 pTwoSided'] = _tqs['pTwoSided']
 
 
+# ----------------------------------------------------------------------
+# E. variance_ratio anchors (v0.4.0) — F test on two sample variances
+# ----------------------------------------------------------------------
+def beta_reg_quad(a, b, y, n=2000):
+    """Regularized incomplete beta I_y(a, b) by Simpson quadrature.
+
+    Substituting y = sin^2(theta) gives
+        I_y(a, b) = (2/B(a,b)) * integral_0^theta_y sin^(2a-1) cos^(2b-1) dtheta
+    which has no endpoint singularity here (df >= 1 means both exponents are 0
+    or >= 1). This shares no code with the continued fraction used by t_cdf, so
+    agreement between the two is evidence and not a tautology.
+    """
+    if y <= 0.0:
+        return 0.0
+    if y >= 1.0:
+        return 1.0
+    theta = math.asin(math.sqrt(y))
+    log_norm = math.log(2.0) - (math.lgamma(a) + math.lgamma(b) - math.lgamma(a + b))
+    pa, pb = 2.0 * a - 1.0, 2.0 * b - 1.0
+    h = theta / n
+    total = 0.0
+    for i in range(n + 1):
+        th = i * h
+        term = 1.0
+        if pa != 0.0:
+            term *= math.sin(th) ** pa
+        if pb != 0.0:
+            term *= math.cos(th) ** pb
+        if i == 0 or i == n:
+            total += term
+        elif i % 2 == 1:
+            total += 4.0 * term
+        else:
+            total += 2.0 * term
+    return math.exp(log_norm) * total * h / 3.0
+
+
+def f_cdf(x, df1, df2):
+    """Fisher-Snedecor cdf via the beta identity (quadrature, not the CF)."""
+    if x <= 0.0:
+        return 0.0
+    z = df1 * x
+    return beta_reg_quad(df1 / 2.0, df2 / 2.0, z / (z + df2))
+
+
+def f_quantile(q, df1, df2):
+    lo, hi = 0.0, 1.0
+    while f_cdf(hi, df1, df2) < q and hi < 1e12:
+        hi *= 2.0
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if f_cdf(mid, df1, df2) < q:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def variance_ratio(sd1, n1, sd2, n2, alpha=0.05):
+    ratio = (sd1 * sd1) / (sd2 * sd2)
+    df1, df2 = n1 - 1, n2 - 1
+    p_left = f_cdf(ratio, df1, df2)
+    p_right = 1.0 - p_left
+    p_two = min(1.0, 2.0 * min(p_left, p_right))
+    return {
+        'ratio': ratio,
+        'df1': float(df1),
+        'df2': float(df2),
+        'pLeft': p_left,
+        'pRight': p_right,
+        'pTwoSided': p_two,
+        'critUpper': f_quantile(1.0 - alpha / 2.0, df1, df2),
+        'critLower': f_quantile(alpha / 2.0, df1, df2),
+        'critRight': f_quantile(1.0 - alpha, df1, df2),
+        'reject': p_two < alpha,
+    }
+
+
+# ----------------------------------------------------------------------
+# F. effect_size anchors (v0.4.0) — Cohen's d, its CI, CLES and TOST
+# ----------------------------------------------------------------------
+def cohen_magnitude(d):
+    a = abs(d)
+    if a < 0.2:
+        return 'negligible'
+    if a < 0.5:
+        return 'small'
+    if a < 0.8:
+        return 'medium'
+    return 'large'
+
+
+def effect_size(m1, m2, sd1, sd2, n1, n2, conf=0.95, margin=None, alpha=0.05):
+    df = n1 + n2 - 2
+    pooled_var = ((n1 - 1) * sd1 ** 2 + (n2 - 1) * sd2 ** 2) / df
+    pooled_sd = math.sqrt(pooled_var)
+    diff = m1 - m2
+    d = diff / pooled_sd
+    # Hedges' small-sample correction J = 1 - 3/(4*df - 1) with df = n1+n2-2.
+    corr = 1.0 - 3.0 / (4.0 * df - 1.0)
+    g = d * corr
+    # Large-sample standard error of d (the normal-approximation interval).
+    se = math.sqrt((n1 + n2) / (n1 * n2) + (d * d) / (2.0 * (n1 + n2)))
+    z = normal_quantile((1.0 + conf) / 2.0)
+    out = {
+        'df': float(df),
+        'pooledSd': pooled_sd,
+        'cohensD': d,
+        'hedgesG': g,
+        'correction': corr,
+        'standardError': se,
+        'criticalValue': z,
+        'lower': d - z * se,
+        'upper': d + z * se,
+        'cles': normal_cdf(d / math.sqrt(2.0)),
+        'magnitude': cohen_magnitude(d),
+    }
+    if margin is not None:
+        se_diff = pooled_sd * math.sqrt(1.0 / n1 + 1.0 / n2)
+        t_lower = (diff + margin) / se_diff
+        t_upper = (diff - margin) / se_diff
+        p_lower = 1.0 - t_cdf(t_lower, df)
+        p_upper = t_cdf(t_upper, df)
+        out.update({
+            'tostMargin': margin,
+            'tostLower': p_lower,
+            'tostUpper': p_upper,
+            'tostP': max(p_lower, p_upper),
+            'equivalent': max(p_lower, p_upper) < alpha,
+        })
+    return out
+
+
+vr = {}
+for label, _vr in (
+    ('1.1/0.9 n=12/15', variance_ratio(1.1, 12, 0.9, 15)),
+    ('2.0/1.0 n=20/20', variance_ratio(2.0, 20, 1.0, 20)),
+    ('1.0/1.0 n=10/10', variance_ratio(1.0, 10, 1.0, 10)),
+):
+    for key, value in _vr.items():
+        vr[f'{label} {key}'] = value
+
+# One-sided calls put the whole alpha in one tail, so the bound differs from the
+# two-sided one — a separate anchor keeps the test from copying the wrong row.
+_vr_left = variance_ratio(1.1, 12, 0.9, 15, alpha=0.10)
+vr['1.1/0.9 n=12/15 alpha=0.10 left critLower'] = _vr_left['critLower']
+vr['1.1/0.9 n=12/15 alpha=0.10 left pLeft'] = _vr_left['pLeft']
+vr['1.1/0.9 n=12/15 alpha=0.10 left reject'] = _vr_left['reject']
+
+eff = {}
+for label, kwargs, args in (
+    ('5.2/4.6 sd=1.1/0.9 n=12/15', {}, (5.2, 4.6, 1.1, 0.9, 12, 15)),
+    ('equal means n=20/20', {}, (4.0, 4.0, 1.0, 1.0, 20, 20)),
+    ('0.05/0 sd=1/1 n=50/50 margin=0.5', {'margin': 0.5}, (0.05, 0.0, 1.0, 1.0, 50, 50)),
+    ('0.6/0 sd=1/1 n=12/15 margin=0.5', {'margin': 0.5}, (0.6, 0.0, 1.0, 1.0, 12, 15)),
+):
+    for key, value in effect_size(*args, **kwargs).items():
+        eff[f'{label} {key}'] = value
+
+
 def emit():
     for label, table in (('A legacy', legacy), ('B hypothesis_test', hyp), ('C sample_size', ss),
-                         ('D two_sample_test', two)):
+                         ('D two_sample_test', two), ('E variance_ratio', vr),
+                         ('F effect_size', eff)):
         print(f"=== {label} ===")
         for key, value in table.items():
             if isinstance(value, float):
@@ -759,6 +920,62 @@ def check():
                            1.0 - two['proportion 45/100 vs 32/90 pLeft'])) < 1e-15
     assert abs(two['mean_z 102/98 sigma=10/12 n=40/50 pTwoSided']
                - 2.0 * two['mean_z 102/98 sigma=10/12 n=40/50 pRight']) < 1e-15
+    # --- variance_ratio (v0.4.0) ---
+    # Two independent incomplete-beta algorithms must agree: sin^2-substituted
+    # Simpson quadrature here vs the continued fraction used by t_cdf.
+    for (a_probe, b_probe) in ((0.5, 5.0), (1.0, 7.0), (5.0, 2.5), (10.0, 10.0)):
+        for y_probe in (0.01, 0.25, 0.5, 0.9, 0.999):
+            assert abs(beta_reg_quad(a_probe, b_probe, y_probe)
+                       - beta_regularized(a_probe, b_probe, y_probe)) < 1e-10, \
+                (a_probe, b_probe, y_probe, beta_reg_quad(a_probe, b_probe, y_probe),
+                 beta_regularized(a_probe, b_probe, y_probe))
+    # Published F-table upper 5% critical values used as an external ruler.
+    assert abs(f_quantile(0.95, 2, 10) - 4.102821) < 1e-5
+    assert abs(f_quantile(0.95, 5, 20) - 2.710890) < 1e-5
+    assert abs(f_quantile(0.95, 1, 1) - 161.4476) < 1e-3
+    assert abs(f_quantile(0.99, 3, 15) - 5.4170) < 1e-3
+    # Round trip: the critical value carries the right tail mass.
+    assert abs(f_cdf(f_quantile(0.975, 11, 14), 11, 14) - 0.975) < 1e-9
+    # Equal variances with equal df put F = 1 exactly at the median.
+    assert abs(vr['1.0/1.0 n=10/10 pTwoSided'] - 1.0) < 1e-12
+    for label in ('1.1/0.9 n=12/15', '2.0/1.0 n=20/20', '1.0/1.0 n=10/10'):
+        assert abs(vr[f'{label} pLeft'] + vr[f'{label} pRight'] - 1.0) < 1e-15
+        assert abs(vr[f'{label} pTwoSided']
+                   - min(1.0, 2.0 * min(vr[f'{label} pLeft'], vr[f'{label} pRight']))) < 1e-15
+        assert 0.0 <= vr[f'{label} pLeft'] <= 1.0
+        assert vr[f'{label} critLower'] < vr[f'{label} critUpper']
+        assert vr[f'{label} critRight'] < vr[f'{label} critUpper']
+    # A fourfold variance ratio with n = 20 per group is significant; the
+    # 1.1^2/0.9^2 ratio with n = 12/15 is not.
+    assert vr['2.0/1.0 n=20/20 reject'] is True
+    assert vr['1.1/0.9 n=12/15 reject'] is False
+    # --- effect_size (v0.4.0) ---
+    # d is the difference over the pooled sd; both are recomputed from the
+    # definition here rather than copied from the implementation.
+    pool = math.sqrt((11 * 1.1 ** 2 + 14 * 0.9 ** 2) / 25.0)
+    assert abs(eff['5.2/4.6 sd=1.1/0.9 n=12/15 pooledSd'] - pool) < 1e-15
+    assert abs(eff['5.2/4.6 sd=1.1/0.9 n=12/15 cohensD'] - 0.6 / pool) < 1e-15
+    assert abs(eff['5.2/4.6 sd=1.1/0.9 n=12/15 hedgesG']
+               - eff['5.2/4.6 sd=1.1/0.9 n=12/15 cohensD'] * (1.0 - 3.0 / 99.0)) < 1e-15
+    # The interval is symmetric around d and strictly contains it.
+    for label in ('5.2/4.6 sd=1.1/0.9 n=12/15', 'equal means n=20/20'):
+        d_probe = eff[f'{label} cohensD']
+        lo, hi = eff[f'{label} lower'], eff[f'{label} upper']
+        assert lo < d_probe < hi
+        assert abs((lo + hi) / 2.0 - d_probe) < 1e-15
+    # d = 0 means no separation: CLES is one half and the label is negligible.
+    assert abs(eff['equal means n=20/20 cohensD']) < 1e-15
+    assert abs(eff['equal means n=20/20 cles'] - 0.5) < 1e-15
+    assert eff['equal means n=20/20 magnitude'] == 'negligible'
+    # TOST: equivalent exactly when both one-sided p-values fall below alpha,
+    # and the reported p is the larger of the two.
+    for label in ('0.05/0 sd=1/1 n=50/50 margin=0.5', '0.6/0 sd=1/1 n=12/15 margin=0.5'):
+        lo_p, hi_p = eff[f'{label} tostLower'], eff[f'{label} tostUpper']
+        assert 0.0 <= lo_p <= 1.0 and 0.0 <= hi_p <= 1.0
+        assert abs(eff[f'{label} tostP'] - max(lo_p, hi_p)) < 1e-15
+        assert eff[f'{label} equivalent'] == (max(lo_p, hi_p) < 0.05)
+    assert eff['0.05/0 sd=1/1 n=50/50 margin=0.5 equivalent'] is True
+    assert eff['0.6/0 sd=1/1 n=12/15 margin=0.5 equivalent'] is False
     print("ALL CROSS-CHECKS PASSED")
 
 

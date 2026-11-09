@@ -342,3 +342,35 @@ export function tQuantile(q: number, df: number): number {
   }
   return 0.5 * (lo + hi)
 }
+
+/* ------------------------------------------------------------------ */
+/* Fisher–Snedecor F distribution (ratio of two sample variances)      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * F cumulative distribution function: P(F <= x) = I_y(df1/2, df2/2) with
+ * y = df1*x / (df1*x + df2) — the same incomplete beta primitive the t
+ * distribution uses, so no second special function is introduced.
+ */
+export function fCdf(x: number, df1: number, df2: number): number {
+  if (!(x > 0)) return 0
+  const z = df1 * x
+  return betaRegularized(df1 / 2, df2 / 2, z / (z + df2))
+}
+
+/** F quantile (bisection on fCdf); q in (0, 1), df1, df2 > 0. */
+export function fQuantile(q: number, df1: number, df2: number): number {
+  if (!(q > 0)) return 0
+  let lo = 0
+  let hi = 1
+  while (fCdf(hi, df1, df2) < q && hi < 1e12) hi *= 2
+  for (let i = 0; i < 200; i++) {
+    const mid = 0.5 * (lo + hi)
+    if (fCdf(mid, df1, df2) < q) {
+      lo = mid
+    } else {
+      hi = mid
+    }
+  }
+  return 0.5 * (lo + hi)
+}

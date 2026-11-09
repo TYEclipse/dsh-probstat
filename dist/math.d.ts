@@ -61,4 +61,12 @@ export declare function logGamma(z: number): number;
 export declare function tCdf(t: number, df: number): number;
 /** Student-t quantile function (bisection on tCdf); q in (0, 1), df > 0. */
 export declare function tQuantile(q: number, df: number): number;
+/**
+ * F cumulative distribution function: P(F <= x) = I_y(df1/2, df2/2) with
+ * y = df1*x / (df1*x + df2) — the same incomplete beta primitive the t
+ * distribution uses, so no second special function is introduced.
+ */
+export declare function fCdf(x: number, df1: number, df2: number): number;
+/** F quantile (bisection on fCdf); q in (0, 1), df1, df2 > 0. */
+export declare function fQuantile(q: number, df1: number, df2: number): number;
 //# sourceMappingURL=math.d.ts.map

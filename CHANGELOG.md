@@ -2,6 +2,10 @@
 
 > 版本口径：patch 修 bug/补测试｜minor 新增用户可见功能｜major 破坏性变更。安装：`dsh plugin --profile web add github:TYEclipse/dsh-probstat`
 
+## [0.4.0] — 2026-11-10
+### Minor · R95
+- [自主进化] R95 维护轮换 dsh-probstat v0.3.0→v0.4.0——新增 variance_ratio（方差比 F 检验，给出该走 Welch 还是合并方差的 guidance）与 effect_size（Cohen's d + Hedges g + 大样本区间 + CLES + TOST 等效性检验）
+
 ## [0.3.0] — 2026-10-21
 ### Minor · R75
 - [自主进化] R75 two_sample_test：双样本检验（均值 z / Welch / 合并方差 + 双比例），Welch 分数自由度原值报告、合并方差与合并比例可核对

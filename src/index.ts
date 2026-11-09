@@ -2,7 +2,7 @@
  * dsh-probstat — deterministic probability & statistical inference math for
  * DeepSeek Harness.
  *
- * Seven zero-dependency tools (pure arithmetic):
+ * Nine zero-dependency tools (pure arithmetic):
  *   dist_calc           — pdf / cdf / survival / quantile / stats for normal,
  *                         binomial, poisson, exponential, uniform, geometric
  *   z_score             — standard-normal table math (z <-> probability)
@@ -15,6 +15,9 @@
  *                         known sigma; proportion via Wald or Wilson)
  *   two_sample_test     — two-group comparisons: difference of means (z,
  *                         Welch, pooled) and difference of proportions
+ *   variance_ratio      — F test on two sample variances (pooled vs Welch)
+ *   effect_size         — Cohen's d, its interval, CLES and a TOST
+ *                         equivalence test
  *
  * Agents get distribution math wrong in predictable ways: hallucinated
  * z-table values, normal cdf/quantile off by decimals, wrong critical values

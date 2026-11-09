@@ -14,8 +14,8 @@
 
 import { describe, expect, it } from 'vitest'
 import { buildProbstatTools } from '../src/tools.ts'
-import { twoSampleTest } from '../src/core.ts'
-import { normalCdf, normalQuantile, tQuantile } from '../src/math.ts'
+import { effectSize, twoSampleTest, varianceRatio } from '../src/core.ts'
+import { fCdf, fQuantile, normalCdf, normalQuantile, tQuantile } from '../src/math.ts'
 
 /* ------------------------------------------------------------------ */
 /* helpers                                                             */
@@ -51,6 +51,10 @@ const executeCi = tools.confidence_interval.execute as (args: Record<string, unk
 const executeEvent = tools.event_probability.execute as (args: Record<string, unknown>) => Promise<Record<string, unknown>>
 const executeTest = tools.hypothesis_test.execute as (args: Record<string, unknown>) => Promise<Record<string, unknown>>
 const executeSample = tools.sample_size.execute as (args: Record<string, unknown>) => Promise<Record<string, unknown>>
+const executeVariance = tools.variance_ratio.execute as (args: Record<string, unknown>) => Promise<Record<string, unknown>>
+const executeEffect = tools.effect_size.execute as (args: Record<string, unknown>) => Promise<Record<string, unknown>>
+const renderVariance = tools.variance_ratio.output.render as (args: unknown, value: unknown) => Array<{ type: string; text: string }>
+const renderEffect = tools.effect_size.output.render as (args: unknown, value: unknown) => Array<{ type: string; text: string }>
 const renderTest = tools.hypothesis_test.output.render as (args: unknown, value: unknown) => Array<{ type: string; text: string }>
 const renderSample = tools.sample_size.output.render as (args: unknown, value: unknown) => Array<{ type: string; text: string }>
 
@@ -584,14 +588,16 @@ const executeTwo = tools.two_sample_test.execute as (args: Record<string, unknow
 const renderTwo = tools.two_sample_test.output.render as (args: unknown, value: unknown) => Array<{ type: string; text: string }>
 
 describe('two_sample_test tool', () => {
-  it('registers alongside the other six tools', () => {
+  it('registers alongside the other eight tools', () => {
     expect(Object.keys(tools).sort()).toEqual([
       'confidence_interval',
       'dist_calc',
+      'effect_size',
       'event_probability',
       'hypothesis_test',
       'sample_size',
       'two_sample_test',
+      'variance_ratio',
       'z_score',
     ])
   })
@@ -765,5 +771,215 @@ describe('two_sample_test tool', () => {
 
     const failed = renderTwo({}, { valid: false, error: 'boom' })
     expect(failed[0].text).toContain('two_sample_test failed: boom')
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* v0.4.0 — variance_ratio (F test) and effect_size                    */
+/* ------------------------------------------------------------------ */
+
+describe('F distribution primitives', () => {
+  it('cdf and quantile agree with the independent oracle and published F tables', () => {
+    // Published upper 5% critical values: F(2,10) = 4.102821, F(5,20) = 2.710890.
+    expect(fCdf(4.102821, 2, 10)).toBeCloseTo(0.95, 5)
+    expect(fCdf(2.710890, 5, 20)).toBeCloseTo(0.95, 5)
+    expect(fQuantile(0.95, 2, 10)).toBeCloseTo(4.102821, 4)
+    expect(fQuantile(0.95, 5, 20)).toBeCloseTo(2.71089, 4)
+    expect(fCdf(0, 3, 7)).toBe(0)
+    // Round trip across the bulk of the distribution.
+    for (const q of [0.05, 0.25, 0.5, 0.9, 0.975, 0.995]) {
+      expect(fCdf(fQuantile(q, 11, 14), 11, 14)).toBeCloseTo(q, 8)
+    }
+    // Equal dfs put F = 1 at the median.
+    expect(fCdf(1, 10, 10)).toBeCloseTo(0.5, 10)
+  })
+})
+
+describe('variance_ratio (F test on two sample variances)', () => {
+  it('reports the ratio, dfs and all three p-values (oracle anchors)', async () => {
+    const r = await executeVariance(pick({ sd1: 1.1, sd2: 0.9, n1: 12, n2: 15 }))
+    expect(r.valid).toBe(true)
+    expect(r.ratio).toBeCloseTo(1.4938272, 7)
+    expect(r.df1).toBe(11)
+    expect(r.df2).toBe(14)
+    expect(r.pValueLeft).toBeCloseTo(0.76319681, 8)
+    expect(r.pValueRight).toBeCloseTo(0.23680319, 8)
+    expect(r.pValueTwoSided).toBeCloseTo(0.47360638, 8)
+    expect(r.pValue).toBeCloseTo(0.47360638, 8)
+    expect(r.criticalValueUpper).toBeCloseTo(3.0945898, 7)
+    expect(r.criticalValueLower).toBeCloseTo(0.29772447, 8)
+    expect(r.reject).toBe(false)
+    expect(r.guidance).toBe('pooled')
+    expect(String(r.note)).toContain('not evidence that the variances are equal')
+    assertNoUndefined(r)
+  })
+
+  it('detects a fourfold variance ratio and points at the Welch route', async () => {
+    const r = await executeVariance(pick({ sd1: 2, sd2: 1, n1: 20, n2: 20 }))
+    expect(r.ratio).toBeCloseTo(4, 12)
+    expect(r.pValueTwoSided).toBeCloseTo(0.0040359154, 9)
+    expect(r.criticalValueUpper).toBeCloseTo(2.5264509, 7)
+    expect(r.criticalValueLower).toBeCloseTo(0.39581216, 8)
+    expect(r.reject).toBe(true)
+    expect(r.guidance).toBe('welch')
+    expect(String(r.note)).toContain('mean_welch')
+    assertNoUndefined(r)
+  })
+
+  it('returns p = 1 for identical spreads and supports one-sided tails', async () => {
+    let r = await executeVariance(pick({ sd1: 1, sd2: 1, n1: 10, n2: 10 }))
+    expect(r.pValueTwoSided).toBeCloseTo(1, 12)
+    expect(r.reject).toBe(false)
+
+    r = await executeVariance(pick({ sd1: 2, sd2: 1, n1: 20, n2: 20, tail: 'right' }))
+    expect(r.pValue).toBeCloseTo(0.0020179577, 9)
+    expect(r.criticalValue).toBeCloseTo(2.1682516, 7)
+
+    r = await executeVariance(pick({ sd1: 1.1, sd2: 0.9, n1: 12, n2: 15, tail: 'left', alpha: 0.1 }))
+    expect(r.pValue).toBeCloseTo(0.76319681, 8)
+    // One-sided alpha = 0.1 puts the whole 0.1 in the lower tail, so the bound
+    // is NOT the two-sided lower bound (oracle anchor for this call).
+    expect(r.criticalValue).toBeCloseTo(0.45887959, 8)
+    assertNoUndefined(r)
+  })
+
+  it('rejects bad inputs with a named reason', async () => {
+    // The schema refuses a missing required argument before core runs, so the
+    // core guard is exercised directly (same convention as the delta0 case).
+    const missingSd = varianceRatio({ sd2: 1, n1: 10, n2: 10 })
+    expect(missingSd.valid).toBe(false)
+    expect(String(missingSd.error)).toContain('sd1')
+    await expect(executeVariance(pick({ sd2: 1, n1: 10, n2: 10 }))).rejects.toThrow(/sd1/)
+
+    let r = await executeVariance(pick({ sd1: 1, sd2: 1, n1: 10, n2: 10, alpha: 1 }))
+    expect(r.valid).toBe(false)
+    expect(String(r.error)).toContain('alpha')
+
+    r = await executeVariance(pick({ sd1: 1, sd2: 1, n1: 1, n2: 10 }))
+    expect(r.valid).toBe(false)
+    expect(String(r.error)).toContain('n1')
+
+    // The tail enum is enforced at the schema layer; core keeps its own guard.
+    await expect(executeVariance(pick({ sd1: 1, sd2: 1, n1: 10, n2: 10, tail: 'both' }))).rejects.toThrow(/tail/)
+    const badTail = varianceRatio({ sd1: 1, sd2: 1, n1: 10, n2: 10, tail: 'both' as never })
+    expect(badTail.valid).toBe(false)
+    expect(String(badTail.error)).toContain('tail')
+    assertNoUndefined(badTail)
+  })
+
+  it('renders the decision and the guidance in the tool text', async () => {
+    const value = await executeVariance(pick({ sd1: 2, sd2: 1, n1: 20, n2: 20 }))
+    const [block] = renderVariance({}, value)
+    expect(block.text).toContain('variance ratio')
+    expect(block.text).toContain('guidance: use mean_welch')
+    expect(block.text).toContain('reject equal variances')
+
+    const failed = renderVariance({}, { valid: false, error: 'boom' })
+    expect(failed[0].text).toContain('variance_ratio failed: boom')
+  })
+})
+
+describe('effect_size (Cohen\'s d, interval, CLES, TOST)', () => {
+  it('computes d, Hedges g and the interval (oracle anchors)', async () => {
+    const r = await executeEffect(pick({ mean1: 5.2, mean2: 4.6, sd1: 1.1, sd2: 0.9, n1: 12, n2: 15 }))
+    expect(r.valid).toBe(true)
+    expect(r.df).toBe(25)
+    expect(r.pooledSd).toBeCloseTo(0.99297533, 8)
+    expect(r.cohensD).toBeCloseTo(0.60424462, 8)
+    expect(r.hedgesG).toBeCloseTo(0.58593418, 8)
+    expect(r.correction).toBeCloseTo(0.96969697, 8)
+    expect(r.standardError).toBeCloseTo(0.39593096, 8)
+    expect(r.criticalValue).toBeCloseTo(1.959964, 6)
+    expect(r.lower).toBeCloseTo(-0.1717658, 7)
+    expect(r.upper).toBeCloseTo(1.380255, 6)
+    // CLES rides on the tool's own normal cdf (A&S 7.1.26, |err| <= 1.5e-7), so
+    // it is compared at that resolution rather than at the oracle's 8 digits.
+    expect(r.commonLanguageEffectSize).toBeCloseTo(0.66540701, 6)
+    expect(r.magnitude).toBe('medium')
+    // No margin given means no equivalence fields at all (not fake numbers).
+    expect('tostP' in r).toBe(false)
+    expect('equivalent' in r).toBe(false)
+    assertNoUndefined(r)
+  })
+
+  it('labels zero difference as negligible with a one-half CLES', async () => {
+    const r = await executeEffect(pick({ mean1: 4, mean2: 4, sd1: 1, sd2: 1, n1: 20, n2: 20 }))
+    expect(r.cohensD).toBeCloseTo(0, 15)
+    expect(r.hedgesG).toBeCloseTo(0, 15)
+    expect(r.commonLanguageEffectSize).toBeCloseTo(0.5, 15)
+    expect(r.magnitude).toBe('negligible')
+    expect(r.lower).toBeCloseTo(-0.61979503, 8)
+    expect(r.upper).toBeCloseTo(0.61979503, 8)
+    assertNoUndefined(r)
+  })
+
+  it('runs the TOST equivalence test on a margin (both outcomes)', async () => {
+    let r = await executeEffect(pick({
+      mean1: 0.05, mean2: 0, sd1: 1, sd2: 1, n1: 50, n2: 50, equivalenceMargin: 0.5,
+    }))
+    expect(r.equivalenceMargin).toBeCloseTo(0.5, 12)
+    expect(r.tostLower).toBeCloseTo(0.003548887, 9)
+    expect(r.tostUpper).toBeCloseTo(0.013342614, 9)
+    expect(r.tostP).toBeCloseTo(0.013342614, 9)
+    expect(r.equivalent).toBe(true)
+    expect(String(r.note)).toContain('within')
+    expect(r.alpha).toBeCloseTo(0.05, 12)
+    assertNoUndefined(r)
+
+    r = await executeEffect(pick({
+      mean1: 0.6, mean2: 0, sd1: 1, sd2: 1, n1: 12, n2: 15, equivalenceMargin: 0.5,
+    }))
+    expect(r.tostP).toBeCloseTo(0.60081641, 8)
+    expect(r.equivalent).toBe(false)
+    expect(String(r.note)).toContain('not established')
+    assertNoUndefined(r)
+  })
+
+  it('rejects bad inputs with a named reason', async () => {
+    // Missing required arguments are refused by the schema; the core guards are
+    // exercised directly so each name is still covered.
+    const missingMean = effectSize({ mean2: 4, sd1: 1, sd2: 1, n1: 10, n2: 10 })
+    expect(missingMean.valid).toBe(false)
+    expect(String(missingMean.error)).toContain('mean1')
+    await expect(executeEffect(pick({ mean2: 4, sd1: 1, sd2: 1, n1: 10, n2: 10 }))).rejects.toThrow(/mean1/)
+
+    let r = await executeEffect(pick({ mean1: 1, mean2: 4, sd1: -1, sd2: 1, n1: 10, n2: 10 }))
+    expect(r.valid).toBe(false)
+    expect(String(r.error)).toContain('sd1')
+
+    r = await executeEffect(pick({ mean1: 1, mean2: 4, sd1: 1, sd2: 1, n1: 10, n2: 1 }))
+    expect(r.valid).toBe(false)
+    expect(String(r.error)).toContain('n2')
+
+    r = await executeEffect(pick({ mean1: 1, mean2: 4, sd1: 1, sd2: 1, n1: 10, n2: 10, conf: 1 }))
+    expect(r.valid).toBe(false)
+    expect(String(r.error)).toContain('conf')
+
+    r = await executeEffect(pick({
+      mean1: 1, mean2: 4, sd1: 1, sd2: 1, n1: 10, n2: 10, equivalenceMargin: 0,
+    }))
+    expect(r.valid).toBe(false)
+    expect(String(r.error)).toContain('equivalenceMargin')
+
+    // Core keeps its own guards for values the schema cannot express.
+    const badSd = effectSize({ mean1: 1, mean2: 0, sd1: Number.NaN, sd2: 1, n1: 10, n2: 10 })
+    expect(badSd.valid).toBe(false)
+    expect(String(badSd.error)).toContain('sd1')
+    assertNoUndefined(badSd)
+  })
+
+  it('renders the size, the interval and the equivalence decision', async () => {
+    const value = await executeEffect(pick({
+      mean1: 0.05, mean2: 0, sd1: 1, sd2: 1, n1: 50, n2: 50, equivalenceMargin: 0.5,
+    }))
+    const [block] = renderEffect({}, value)
+    expect(block.text).toContain("Cohen's d")
+    expect(block.text).toContain('magnitude (Cohen')
+    expect(block.text).toContain('common-language effect size')
+    expect(block.text).toContain('equivalence within +/-0.5')
+    expect(block.text).toContain('decision: equivalent')
+
+    const failed = renderEffect({}, { valid: false, error: 'boom' })
+    expect(failed[0].text).toContain('effect_size failed: boom')
   })
 })

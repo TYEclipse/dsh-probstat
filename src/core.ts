@@ -16,6 +16,8 @@ import {
   exponentialPdf,
   exponentialQuantile,
   exponentialSurvival,
+  fCdf,
+  fQuantile,
   geometricCdf,
   geometricPmf,
   geometricQuantile,
@@ -1003,6 +1005,248 @@ export function twoSampleTest(args: TwoSampleArgs): TwoSampleResult {
     ? `normal approximation is shaky here: the smallest expected cell count is ${fmtNumber(smallestCell)} (< 5); treat the p-value as indicative only`
     : undefined
   return finish(p1, p2, p1 - p2, se, undefined, (p) => normalQuantile(p, 0, 1), { pooledProportion: pooled }, note)
+}
+
+/* ------------------------------------------------------------------ */
+/* Variance ratio (F test) — "should I have used Welch?"               */
+/* ------------------------------------------------------------------ */
+
+export type VarianceTail = 'two-sided' | 'left' | 'right'
+
+export interface VarianceRatioResult {
+  valid: boolean
+  ratio?: number
+  n1?: number
+  n2?: number
+  df1?: number
+  df2?: number
+  tail?: string
+  pValue?: number
+  pValueTwoSided?: number
+  pValueLeft?: number
+  pValueRight?: number
+  criticalValue?: number
+  criticalValueLower?: number
+  criticalValueUpper?: number
+  alpha?: number
+  reject?: boolean
+  guidance?: 'welch' | 'pooled'
+  note?: string
+  error?: string
+}
+
+export interface VarianceRatioArgs {
+  sd1?: number
+  sd2?: number
+  n1?: number
+  n2?: number
+  alpha?: number
+  tail?: VarianceTail
+}
+
+/**
+ * F test on the ratio of two sample variances: does group 1 spread more than
+ * group 2? Reports the variance ratio, both dfs, all three p-values, the
+ * tail-specific critical value plus the two-sided bounds, and a guidance field
+ * that says which two-sample t route the data argues for.
+ */
+export function varianceRatio(args: VarianceRatioArgs): VarianceRatioResult {
+  const alpha = args.alpha ?? 0.05
+  if (!Number.isFinite(alpha) || alpha <= 0 || alpha >= 1) {
+    return { valid: false, error: `alpha must lie strictly in (0, 1) (got ${args.alpha})` }
+  }
+  const tail = (args.tail ?? 'two-sided') as VarianceTail
+  if (!TAILS.includes(tail as TestTail)) {
+    return { valid: false, error: `unknown tail "${args.tail}" (expected two-sided, left or right)` }
+  }
+  const sdError = positiveSd(args.sd1, 'sd1') ?? positiveSd(args.sd2, 'sd2')
+  if (sdError !== undefined) return { valid: false, error: sdError }
+  const n1 = args.n1
+  const n2 = args.n2
+  if (!isIntFinite(n1, 2)) {
+    return { valid: false, error: `n1 must be an integer >= 2 for a sample-variance test (got ${args.n1})` }
+  }
+  if (!isIntFinite(n2, 2)) {
+    return { valid: false, error: `n2 must be an integer >= 2 for a sample-variance test (got ${args.n2})` }
+  }
+
+  const sd1 = args.sd1!
+  const sd2 = args.sd2!
+  const ratio = (sd1 * sd1) / (sd2 * sd2)
+  const df1 = n1 - 1
+  const df2 = n2 - 1
+  const left = fCdf(ratio, df1, df2)
+  if (!Number.isFinite(left)) {
+    return { valid: false, error: 'the tail probability is not a finite number — the inputs are outside the numeric range of this implementation' }
+  }
+  const right = 1 - left
+  const two = Math.min(1, 2 * Math.min(left, right))
+  const pValue = tail === 'two-sided' ? two : tail === 'left' ? left : right
+  const halves = tail === 'two-sided' ? 2 : 1
+  const criticalValueUpper = fQuantile(1 - alpha / halves, df1, df2)
+  const criticalValueLower = fQuantile(alpha / halves, df1, df2)
+  const reject = pValue < alpha
+  const note = reject
+    ? 'the variances differ beyond what sampling noise explains at this alpha — use the Welch two-sample test (mean_welch) rather than the pooled one'
+    : 'failing to reject is not evidence that the variances are equal: the F test assumes both samples are normal and has low power at small n, so a non-significant result is weaker evidence than it looks — Welch (mean_welch) is still the safe default'
+  return {
+    valid: true,
+    ratio,
+    n1,
+    n2,
+    df1,
+    df2,
+    tail,
+    pValue,
+    pValueTwoSided: two,
+    pValueLeft: left,
+    pValueRight: right,
+    criticalValue: tail === 'left' ? criticalValueLower : criticalValueUpper,
+    criticalValueLower,
+    criticalValueUpper,
+    alpha,
+    reject,
+    guidance: reject ? 'welch' : 'pooled',
+    note,
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Effect size — Cohen's d, its interval, CLES and TOST equivalence     */
+/* ------------------------------------------------------------------ */
+
+export interface EffectSizeResult {
+  valid: boolean
+  mean1?: number
+  mean2?: number
+  difference?: number
+  pooledSd?: number
+  df?: number
+  cohensD?: number
+  hedgesG?: number
+  correction?: number
+  conf?: number
+  standardError?: number
+  criticalValue?: number
+  lower?: number
+  upper?: number
+  commonLanguageEffectSize?: number
+  magnitude?: string
+  equivalenceMargin?: number
+  tostLower?: number
+  tostUpper?: number
+  tostP?: number
+  equivalent?: boolean
+  alpha?: number
+  note?: string
+  error?: string
+}
+
+export interface EffectSizeArgs {
+  mean1?: number
+  mean2?: number
+  sd1?: number
+  sd2?: number
+  n1?: number
+  n2?: number
+  conf?: number
+  equivalenceMargin?: number
+  alpha?: number
+}
+
+/** Cohen's conventional labels — conventions from his 1988 book, not laws. */
+function magnitudeLabel(d: number): string {
+  const a = Math.abs(d)
+  if (a < 0.2) return 'negligible'
+  if (a < 0.5) return 'small'
+  if (a < 0.8) return 'medium'
+  return 'large'
+}
+
+/**
+ * Standardised mean difference (Cohen's d) with Hedges' small-sample
+ * correction, a large-sample confidence interval, the common-language effect
+ * size (probability that a random draw from group 1 exceeds one from group 2)
+ * and — when a margin is given — a TOST equivalence test on the raw mean
+ * difference.
+ */
+export function effectSize(args: EffectSizeArgs): EffectSizeResult {
+  const meanError = (label: string, value: number | undefined): string | undefined =>
+    value === undefined || !Number.isFinite(value) ? `${label} is required and must be a finite number (got ${value})` : undefined
+  const bad = meanError('mean1', args.mean1) ?? meanError('mean2', args.mean2)
+  if (bad !== undefined) return { valid: false, error: bad }
+  const sdError = positiveSd(args.sd1, 'sd1') ?? positiveSd(args.sd2, 'sd2')
+  if (sdError !== undefined) return { valid: false, error: sdError }
+  const n1 = args.n1
+  const n2 = args.n2
+  if (!isIntFinite(n1, 2)) {
+    return { valid: false, error: `n1 must be an integer >= 2 (got ${args.n1})` }
+  }
+  if (!isIntFinite(n2, 2)) {
+    return { valid: false, error: `n2 must be an integer >= 2 (got ${args.n2})` }
+  }
+  const conf = args.conf ?? 0.95
+  if (!Number.isFinite(conf) || conf <= 0 || conf >= 1) {
+    return { valid: false, error: `conf must lie strictly in (0, 1) (got ${args.conf})` }
+  }
+  const alpha = args.alpha ?? 0.05
+  if (!Number.isFinite(alpha) || alpha <= 0 || alpha >= 1) {
+    return { valid: false, error: `alpha must lie strictly in (0, 1) (got ${args.alpha})` }
+  }
+  const margin = args.equivalenceMargin
+  if (margin !== undefined && (!Number.isFinite(margin) || margin <= 0)) {
+    return { valid: false, error: `equivalenceMargin must be a finite number > 0 (got ${args.equivalenceMargin})` }
+  }
+
+  const sd1 = args.sd1!
+  const sd2 = args.sd2!
+  const df = n1 + n2 - 2
+  const pooledVariance = ((n1 - 1) * sd1 * sd1 + (n2 - 1) * sd2 * sd2) / df
+  const pooledSd = Math.sqrt(pooledVariance)
+  const difference = args.mean1! - args.mean2!
+  const d = difference / pooledSd
+  const correction = 1 - 3 / (4 * df - 1)
+  const standardError = Math.sqrt((n1 + n2) / (n1 * n2) + (d * d) / (2 * (n1 + n2)))
+  const criticalValue = normalQuantile((1 + conf) / 2, 0, 1)
+  const result: EffectSizeResult = {
+    valid: true,
+    mean1: args.mean1!,
+    mean2: args.mean2!,
+    difference,
+    pooledSd,
+    df,
+    cohensD: d,
+    hedgesG: d * correction,
+    correction,
+    conf,
+    standardError,
+    criticalValue,
+    lower: d - criticalValue * standardError,
+    upper: d + criticalValue * standardError,
+    commonLanguageEffectSize: normalCdf(d / Math.SQRT2, 0, 1),
+    magnitude: magnitudeLabel(d),
+  }
+
+  if (margin !== undefined) {
+    const seDiff = pooledSd * Math.sqrt(1 / n1 + 1 / n2)
+    if (!(seDiff > 0)) {
+      return { valid: false, error: 'the standard error of the difference is zero, so the equivalence test is undefined' }
+    }
+    const pLower = 1 - tCdf((difference + margin) / seDiff, df)
+    const pUpper = tCdf((difference - margin) / seDiff, df)
+    const tostP = Math.max(pLower, pUpper)
+    result.equivalenceMargin = margin
+    result.tostLower = pLower
+    result.tostUpper = pUpper
+    result.tostP = tostP
+    result.equivalent = tostP < alpha
+    result.alpha = alpha
+    result.note = result.equivalent
+      ? `the mean difference lies within +/-${fmtNumber(margin)} at alpha = ${fmtNumber(alpha)} — equivalence is established only for this margin on the raw difference, not for d`
+      : `equivalence is not established at alpha = ${fmtNumber(alpha)} for a margin of ${fmtNumber(margin)}: the larger of the two one-sided p-values is ${fmtNumber(tostP)}, so the data are compatible with a difference outside the margin`
+  }
+
+  return result
 }
 
 /** Compact numeric rendering for note strings (never exponent-soup). */

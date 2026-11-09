@@ -220,4 +220,86 @@ export interface TwoSampleArgs {
  * p-values, the tail-specific critical value and the alpha decision.
  */
 export declare function twoSampleTest(args: TwoSampleArgs): TwoSampleResult;
+export type VarianceTail = 'two-sided' | 'left' | 'right';
+export interface VarianceRatioResult {
+    valid: boolean;
+    ratio?: number;
+    n1?: number;
+    n2?: number;
+    df1?: number;
+    df2?: number;
+    tail?: string;
+    pValue?: number;
+    pValueTwoSided?: number;
+    pValueLeft?: number;
+    pValueRight?: number;
+    criticalValue?: number;
+    criticalValueLower?: number;
+    criticalValueUpper?: number;
+    alpha?: number;
+    reject?: boolean;
+    guidance?: 'welch' | 'pooled';
+    note?: string;
+    error?: string;
+}
+export interface VarianceRatioArgs {
+    sd1?: number;
+    sd2?: number;
+    n1?: number;
+    n2?: number;
+    alpha?: number;
+    tail?: VarianceTail;
+}
+/**
+ * F test on the ratio of two sample variances: does group 1 spread more than
+ * group 2? Reports the variance ratio, both dfs, all three p-values, the
+ * tail-specific critical value plus the two-sided bounds, and a guidance field
+ * that says which two-sample t route the data argues for.
+ */
+export declare function varianceRatio(args: VarianceRatioArgs): VarianceRatioResult;
+export interface EffectSizeResult {
+    valid: boolean;
+    mean1?: number;
+    mean2?: number;
+    difference?: number;
+    pooledSd?: number;
+    df?: number;
+    cohensD?: number;
+    hedgesG?: number;
+    correction?: number;
+    conf?: number;
+    standardError?: number;
+    criticalValue?: number;
+    lower?: number;
+    upper?: number;
+    commonLanguageEffectSize?: number;
+    magnitude?: string;
+    equivalenceMargin?: number;
+    tostLower?: number;
+    tostUpper?: number;
+    tostP?: number;
+    equivalent?: boolean;
+    alpha?: number;
+    note?: string;
+    error?: string;
+}
+export interface EffectSizeArgs {
+    mean1?: number;
+    mean2?: number;
+    sd1?: number;
+    sd2?: number;
+    n1?: number;
+    n2?: number;
+    conf?: number;
+    equivalenceMargin?: number;
+    alpha?: number;
+}
+/**
+ * Standardised mean difference (Cohen's d) with Hedges' small-sample
+ * correction, a large-sample confidence interval, the common-language effect
+ * size (probability that a random draw from group 1 exceeds one from group 2)
+ * and — when a margin is given — a TOST equivalence test on the raw mean
+ * difference.
+ */
+export declare function effectSize(args: EffectSizeArgs): EffectSizeResult;
 //# sourceMappingURL=core.d.ts.map
