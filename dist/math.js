@@ -303,7 +303,7 @@ function betacf(a, b, x) {
     return h;
 }
 /** Regularized incomplete beta I_x(a, b). */
-function betaRegularized(a, b, x) {
+export function betaRegularized(a, b, x) {
     if (x <= 0)
         return 0;
     if (x >= 1)
@@ -335,6 +335,84 @@ export function tQuantile(q, df) {
         }
     }
     return 0.5 * (lo + hi);
+}
+const SQRT_2_OVER_PI = Math.sqrt(2 / Math.PI);
+/**
+ * Noncentral t CDF, P(T <= t) for T ~ t'(df, ncp), via Algorithm AS 243
+ * (Lenth 1989) — the algorithm R uses for `pt(t, df, ncp = )`.
+ *
+ * The twin series starts at exp(-ncp^2/2), so a large |ncp| makes every term
+ * underflow before the peak term is reached; past |ncp| ~ 37.6 the
+ * Abramowitz & Stegun 26.7.10 normal approximation takes over (the same
+ * switch R makes). Callers that report a number derived from this function
+ * should say which route it took — `noncentralTIsApproximate()` answers that,
+ * because the two routes differ by ~1e-4 in the far corner and mixing them
+ * silently is exactly the kind of "looks precise, is not" answer this
+ * package avoids.
+ */
+export function noncentralTCdf(t, df, ncp) {
+    if (!(df > 0))
+        return Number.NaN;
+    if (ncp === 0)
+        return tCdf(t, df);
+    if (!Number.isFinite(t))
+        return t < 0 ? 0 : 1;
+    const negate = t < 0;
+    const tt = negate ? -t : t;
+    const del = negate ? -ncp : ncp;
+    if (df > 4e5 || noncentralTIsApproximate(del)) {
+        // Abramowitz & Stegun 26.7.10: t'(df, del) ~ N(del*(1 - s), 1 + tt^2 * 2s)
+        const s = 1 / (4 * df);
+        const p = normalCdf(tt * (1 - s), del, Math.sqrt(1 + tt * tt * 2 * s));
+        return negate ? 1 - p : p;
+    }
+    const x0 = tt * tt;
+    const rxb0 = df / (x0 + df);
+    const x = x0 / (x0 + df);
+    const lam = del * del;
+    const b = 0.5 * df;
+    let tnc = 0;
+    const half = 0.5 * Math.exp(-0.5 * lam);
+    if (half > 0) {
+        let p = half;
+        let q = SQRT_2_OVER_PI * half * del;
+        let s = 0.5 - p;
+        if (s < 1e-7)
+            s = -0.5 * Math.expm1(-0.5 * lam);
+        let a = 0.5;
+        const rxb = Math.pow(rxb0, b);
+        const albeta = 0.5 * Math.log(Math.PI) + logGamma(b) - logGamma(0.5 + b);
+        let xodd = betaRegularized(a, b, x);
+        let godd = 2 * rxb * Math.exp(a * Math.log(x) - albeta);
+        const bx = b * x;
+        let xeven = bx < Number.EPSILON ? bx : 1 - rxb;
+        let geven = bx * rxb;
+        tnc = p * xodd + q * xeven;
+        for (let it = 1; it <= 1000; it++) {
+            a += 1;
+            xodd -= godd;
+            xeven -= geven;
+            godd *= (x * (a + b - 1)) / a;
+            geven *= (x * (a + b - 0.5)) / (a + 0.5);
+            p *= lam / (2 * it);
+            q *= lam / (2 * it + 1);
+            tnc += p * xodd + q * xeven;
+            s -= p;
+            if (s < -1e-10)
+                break;
+            if (s <= 0 && it > 1)
+                break;
+            if (Math.abs(2 * s * (xodd - godd)) < 1e-12)
+                break;
+        }
+    }
+    tnc += normalCdf(-del, 0, 1);
+    const value = negate ? 1 - tnc : tnc;
+    return Math.min(Math.max(value, 0), 1);
+}
+/** True when `noncentralTCdf` falls back to its normal approximation (|ncp| > 37.6). */
+export function noncentralTIsApproximate(ncp) {
+    return ncp * ncp > 2 * Math.LN2 * 1021;
 }
 /* ------------------------------------------------------------------ */
 /* Fisher–Snedecor F distribution (ratio of two sample variances)      */

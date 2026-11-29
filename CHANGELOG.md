@@ -2,6 +2,16 @@
 
 > 版本口径：patch 修 bug/补测试｜minor 新增用户可见功能｜major 破坏性变更。安装：`dsh plugin --profile web add github:TYEclipse/dsh-probstat`
 
+## [0.5.0] — 2026-11-30
+### Minor · R115
+- [自主进化] R115 维护轮换 dsh-probstat v0.4.0→v0.5.0——effect_size 的 d 区间改为非中心 t 精确反解（AS 243）+ 单侧非劣性检验
+- `effect_size` 的 d 区间默认改为**非中心 t 精确反解**（Steiger & Fouladi）：观测统计量 `d·√(n₁n₂/(n₁+n₂))` 服从 df = n₁+n₂−2、非中心度 `d·√(n₁n₂/(n₁+n₂))` 的非中心 t，两个界就是使它分别落在 α/2 与 1−α/2 处的非中心度；`intervalMethod` 报实际路线（`noncentral-t` / `normal-approximation`），大样本正态近似的界仍一并报在 `normalLower`/`normalUpper`，`hedgesGLower`/`hedgesGUpper` 是同一对界按小样本校正缩放；新增 `intervalMethod: "normal"` 可以显式要回旧口径
+- 新增**单侧非劣性检验** `nonInferiorityMargin`（正的、与均值同单位）：检验 `H0: 差值 ≤ −界值`，输出 `nonInferiorityP` 与 `nonInferior`；与 `equivalenceMargin` 可同时使用，两条判定各自独立、`note` 分段说明。通过只等于「没有比界值更差」，不是优效、也不是双向等效
+- `src/math.ts` 新增 `noncentralTCdf`（算法 AS 243 / Lenth 1989，即 R 的 `pt(t, df, ncp=)` 那套双级数；|ncp| ≈ 37.6 之后起始项 `exp(−ncp²/2)` 下溢，按 R 的同款切换改用 A&S 26.7.10 正态近似，并由 `noncentralTIsApproximate` 明示）与 `noncentralTIsApproximate`；`betaRegularized` 改为导出供其复用
+- 精度（与 `scipy.stats.nct` 在 1080 点网格 df 2–1000、|ncp| ≤ 20、|t| ≤ 30 上实测）：CDF 绝对误差 ≤ 1e-7、区间反解所在的 0.025/0.975 分位附近典型 ~1e-9，远尾相对误差变大（CDF 1e-3 处 6e-5，级数在泊松权重耗尽处停）——区间界因此按 1e-5 的容差入测试，README「精度」节写明适用边界
+- 测试 70 → 83（新增 `test/exact.test.ts` 13 条：CDF 与中心 t 的一致性、符号对称、对 ncp 单调、参考值网格、切换点、三种 intervalMethod、d=0 时区间严格对称、非劣性通过/不通过/拒收、两界并用的渲染）；覆盖率 89.57% → 90.44%（基线棘轮上调）
+- oracle 扩 F 区（精确区间、非劣性 p）与新增 **G 区**（非中心 t 参考值），参考实现 = `scipy.stats.nct`，`--check` 另用**定义式的数值积分**（E[Φ(t√(V/df) − ncp)]，在卡方峰值与 Φ 转折处给 quad 断点）当第三把尺子；缺少 scipy 的解释器会自动 re-exec 到有 scipy 的解释器（`DSH_ORACLE_NO_REEXEC=1` 关闭），避免「谁跑的 oracle 决定打印哪套锚点」
+
 ## [0.4.0] — 2026-11-10
 ### Minor · R95
 - [自主进化] R95 维护轮换 dsh-probstat v0.3.0→v0.4.0——新增 variance_ratio（方差比 F 检验，给出该走 Welch 还是合并方差的 guidance）与 effect_size（Cohen's d + Hedges g + 大样本区间 + CLES + TOST 等效性检验）

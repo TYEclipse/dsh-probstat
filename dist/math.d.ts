@@ -57,10 +57,28 @@ export declare function geometricSurvival(k: number, p: number): number;
 export declare function geometricQuantile(q: number, p: number): number;
 /** Natural log of the gamma function (Lanczos approximation). */
 export declare function logGamma(z: number): number;
+/** Regularized incomplete beta I_x(a, b). */
+export declare function betaRegularized(a: number, b: number, x: number): number;
 /** Student-t cumulative distribution function with df degrees of freedom. */
 export declare function tCdf(t: number, df: number): number;
 /** Student-t quantile function (bisection on tCdf); q in (0, 1), df > 0. */
 export declare function tQuantile(q: number, df: number): number;
+/**
+ * Noncentral t CDF, P(T <= t) for T ~ t'(df, ncp), via Algorithm AS 243
+ * (Lenth 1989) — the algorithm R uses for `pt(t, df, ncp = )`.
+ *
+ * The twin series starts at exp(-ncp^2/2), so a large |ncp| makes every term
+ * underflow before the peak term is reached; past |ncp| ~ 37.6 the
+ * Abramowitz & Stegun 26.7.10 normal approximation takes over (the same
+ * switch R makes). Callers that report a number derived from this function
+ * should say which route it took — `noncentralTIsApproximate()` answers that,
+ * because the two routes differ by ~1e-4 in the far corner and mixing them
+ * silently is exactly the kind of "looks precise, is not" answer this
+ * package avoids.
+ */
+export declare function noncentralTCdf(t: number, df: number, ncp: number): number;
+/** True when `noncentralTCdf` falls back to its normal approximation (|ncp| > 37.6). */
+export declare function noncentralTIsApproximate(ncp: number): boolean;
 /**
  * F cumulative distribution function: P(F <= x) = I_y(df1/2, df2/2) with
  * y = df1*x / (df1*x + df2) — the same incomplete beta primitive the t

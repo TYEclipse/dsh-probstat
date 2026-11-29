@@ -890,8 +890,14 @@ describe('effect_size (Cohen\'s d, interval, CLES, TOST)', () => {
     expect(r.correction).toBeCloseTo(0.96969697, 8)
     expect(r.standardError).toBeCloseTo(0.39593096, 8)
     expect(r.criticalValue).toBeCloseTo(1.959964, 6)
-    expect(r.lower).toBeCloseTo(-0.1717658, 7)
-    expect(r.upper).toBeCloseTo(1.380255, 6)
+    // v0.5.0: lower/upper are the exact noncentral-t interval; the large-sample
+    // approximation is still reported as normalLower/normalUpper. The exact
+    // bound carries AS 243's truncation (~1e-7 here), hence 5 decimals.
+    expect(r.intervalMethod).toBe('noncentral-t')
+    expect(r.lower).toBeCloseTo(-0.17866185, 5)
+    expect(r.upper).toBeCloseTo(1.3756663, 5)
+    expect(r.normalLower).toBeCloseTo(-0.1717658, 7)
+    expect(r.normalUpper).toBeCloseTo(1.380255, 6)
     // CLES rides on the tool's own normal cdf (A&S 7.1.26, |err| <= 1.5e-7), so
     // it is compared at that resolution rather than at the oracle's 8 digits.
     expect(r.commonLanguageEffectSize).toBeCloseTo(0.66540701, 6)
@@ -908,8 +914,11 @@ describe('effect_size (Cohen\'s d, interval, CLES, TOST)', () => {
     expect(r.hedgesG).toBeCloseTo(0, 15)
     expect(r.commonLanguageEffectSize).toBeCloseTo(0.5, 15)
     expect(r.magnitude).toBe('negligible')
-    expect(r.lower).toBeCloseTo(-0.61979503, 8)
-    expect(r.upper).toBeCloseTo(0.61979503, 8)
+    // At d = 0 the noncentral t is symmetric, so the exact bounds mirror each
+    // other; AS 243 truncation shows up at the 7th decimal.
+    expect(r.lower).toBeCloseTo(-0.61979503, 6)
+    expect(r.upper).toBeCloseTo(0.61979503, 6)
+    expect(Math.abs((r.lower as number) + (r.upper as number))).toBeLessThan(1e-9)
     assertNoUndefined(r)
   })
 

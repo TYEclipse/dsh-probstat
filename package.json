@@ -1,7 +1,7 @@
 {
   "name": "dsh-probstat",
-  "version": "0.4.0",
-  "description": "Deterministic probability & statistical inference math for DeepSeek Harness (dsh): distribution calculator (normal/binomial/poisson/exponential/uniform/geometric pdf/cdf/survival/quantile/stats), standard-normal z-table math, confidence intervals (mean z/t + Wilson proportion), event-probability identities (union/intersection/conditional/Bayes), one-sample hypothesis tests (mean z/t + proportion with p-values, critical values and the alpha decision) and sample-size planning for a target margin of error (mean, proportion via Wald or Wilson) — zero runtime dependencies",
+  "version": "0.5.0",
+  "description": "Deterministic probability & statistical inference math for DeepSeek Harness (dsh): distribution calculator (normal/binomial/poisson/exponential/uniform/geometric pdf/cdf/survival/quantile/stats), standard-normal z-table math, confidence intervals (mean z/t + Wilson proportion), event-probability identities (union/intersection/conditional/Bayes), one- and two-sample hypothesis tests (mean z/t, Welch and pooled, proportions — with p-values, critical values and the alpha decision), sample-size planning for a target margin of error, F tests on variances, and effect sizes (Cohen's d with its exact noncentral-t interval, CLES, TOST equivalence and one-sided non-inferiority) — zero runtime dependencies",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -27,7 +27,12 @@
     "z-score",
     "confidence-interval",
     "bayes",
-    "quantile"
+    "quantile",
+    "effect-size",
+    "noncentral-t",
+    "equivalence-test",
+    "non-inferiority",
+    "hypothesis-test"
   ],
   "license": "MIT",
   "repository": {

@@ -3,3 +3,6 @@ node_modules/
 .DS_Store
 dist/*.map
 coverage/
+# Python bytecode from the oracle (embeds absolute paths, never commit)
+__pycache__/
+*.pyc

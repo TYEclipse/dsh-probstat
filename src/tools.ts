@@ -155,7 +155,10 @@ function renderEffectSize(value: unknown): string {
   lines.push(`difference: ${fmt(v.difference!)} | pooled sd: ${fmt(v.pooledSd!)}`)
   lines.push(`d: ${fmt(v.cohensD!)} | Hedges g: ${fmt(v.hedgesG!)} (small-sample correction ${fmt(v.correction!)})`)
   lines.push(`standard error of d: ${fmt(v.standardError!)} | critical value: ${fmt(v.criticalValue!)}`)
-  lines.push(`interval: [${fmt(v.lower!)} , ${fmt(v.upper!)}]`)
+  lines.push(`interval (${v.intervalMethod ?? 'noncentral-t'}): [${fmt(v.lower!)} , ${fmt(v.upper!)}]`)
+  if (v.normalLower !== undefined && v.normalUpper !== undefined) {
+    lines.push(`normal-approximation interval: [${fmt(v.normalLower)} , ${fmt(v.normalUpper)}]`)
+  }
   lines.push(`common-language effect size: ${fmt(v.commonLanguageEffectSize!)}`)
   lines.push(`magnitude (Cohen's conventions): ${v.magnitude!}`)
   if (v.equivalenceMargin !== undefined && v.tostP !== undefined) {
@@ -163,6 +166,12 @@ function renderEffectSize(value: unknown): string {
     lines.push(v.equivalent
       ? `decision: equivalent at alpha = ${fmt(v.alpha ?? 0.05)}`
       : `decision: equivalence not established at alpha = ${fmt(v.alpha ?? 0.05)}`)
+  }
+  if (v.nonInferiorityMargin !== undefined && v.nonInferiorityP !== undefined) {
+    lines.push(`non-inferiority against -${fmt(v.nonInferiorityMargin)}: one-sided p = ${fmt(v.nonInferiorityP)}`)
+    lines.push(v.nonInferior
+      ? `decision: non-inferior at alpha = ${fmt(v.alpha ?? 0.05)} (not a superiority claim)`
+      : `decision: non-inferiority not established at alpha = ${fmt(v.alpha ?? 0.05)}`)
   }
   if (v.note !== undefined) lines.push(`note: ${v.note}`)
   return lines.join('\n')
@@ -662,12 +671,14 @@ export function buildProbstatTools(): ToolSet {
     name: 'effect_size',
     description: 'Standardised mean difference (Cohen\'s d) between two independent groups, with the interval that '
       + 'says how precise it is — the number a p-value cannot give you. Give both group summaries (mean1, mean2) '
-      + 'and (sd1, n1) / (sd2, n2) with n >= 2; optional conf (default 0.95) and, to run an equivalence test, '
-      + 'equivalenceMargin (a positive margin in the units of the means) with alpha (default 0.05). Returns the raw '
-      + 'difference, the pooled sd, d, Hedges g (small-sample correction), the d interval (large-sample '
-      + 'normal-approximation), the common-language effect size (probability that a random draw from group 1 '
-      + 'exceeds one from group 2), Cohen\'s conventional magnitude label, and — with a margin — the two one-sided '
-      + 'TOST p-values and the equivalence decision.',
+      + 'and (sd1, n1) / (sd2, n2) with n >= 2; optional conf (default 0.95). Returns the raw difference, the pooled '
+      + 'sd, d, Hedges g (small-sample correction), the d interval, the common-language effect size (probability '
+      + 'that a random draw from group 1 exceeds one from group 2) and Cohen\'s conventional magnitude label. The '
+      + 'interval is the exact noncentral-t inversion (Steiger & Fouladi) by default — intervalMethod "normal" asks '
+      + 'for the old large-sample approximation instead — and the normal-approximation interval is always reported '
+      + 'alongside as normalLower/normalUpper. Provide equivalenceMargin (positive, in the units of the means) to run '
+      + 'the two one-sided TOST equivalence test, and/or nonInferiorityMargin to run a one-sided non-inferiority '
+      + 'test against -margin, both at alpha (default 0.05).',
     parameters: {
       mean1: { type: 'number', required: true, description: 'Mean of group 1.' },
       mean2: { type: 'number', required: true, description: 'Mean of group 2.' },
@@ -677,7 +688,9 @@ export function buildProbstatTools(): ToolSet {
       n2: { type: 'number', required: true, description: 'Sample size of group 2, integer >= 2.' },
       conf: { type: 'number', description: 'Confidence level for the interval, in (0, 1) (default 0.95).' },
       equivalenceMargin: { type: 'number', description: 'Positive equivalence margin in the units of the means; providing it runs the TOST test.' },
-      alpha: { type: 'number', description: 'Significance level for the equivalence decision, in (0, 1) (default 0.05).' },
+      nonInferiorityMargin: { type: 'number', description: 'Positive non-inferiority margin in the units of the means; providing it runs a one-sided test of H0: difference <= -margin.' },
+      intervalMethod: { type: 'string', enum: ['exact', 'normal'], description: '"exact" (default) inverts the noncentral t CDF; "normal" is the large-sample approximation.' },
+      alpha: { type: 'number', description: 'Significance level for the equivalence / non-inferiority decisions, in (0, 1) (default 0.05).' },
     },
     output: {
       schema: {
@@ -696,8 +709,13 @@ export function buildProbstatTools(): ToolSet {
           conf: { type: 'number' },
           standardError: { type: 'number' },
           criticalValue: { type: 'number' },
+          intervalMethod: { type: 'string' },
           lower: { type: 'number' },
           upper: { type: 'number' },
+          hedgesGLower: { type: 'number' },
+          hedgesGUpper: { type: 'number' },
+          normalLower: { type: 'number' },
+          normalUpper: { type: 'number' },
           commonLanguageEffectSize: { type: 'number' },
           magnitude: { type: 'string' },
           equivalenceMargin: { type: 'number' },
@@ -705,6 +723,9 @@ export function buildProbstatTools(): ToolSet {
           tostUpper: { type: 'number' },
           tostP: { type: 'number' },
           equivalent: { type: 'boolean' },
+          nonInferiorityMargin: { type: 'number' },
+          nonInferiorityP: { type: 'number' },
+          nonInferior: { type: 'boolean' },
           alpha: { type: 'number' },
           note: { type: 'string' },
           error: { type: 'string' },
@@ -721,6 +742,8 @@ export function buildProbstatTools(): ToolSet {
       n2: number
       conf?: number
       equivalenceMargin?: number
+      nonInferiorityMargin?: number
+      intervalMethod?: string
       alpha?: number
     }): Promise<EffectSizeResult> {
       return effectSize(args)

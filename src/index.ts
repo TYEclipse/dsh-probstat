@@ -16,8 +16,8 @@
  *   two_sample_test     — two-group comparisons: difference of means (z,
  *                         Welch, pooled) and difference of proportions
  *   variance_ratio      — F test on two sample variances (pooled vs Welch)
- *   effect_size         — Cohen's d, its interval, CLES and a TOST
- *                         equivalence test
+ *   effect_size         — Cohen's d, its exact noncentral-t interval, CLES,
+ *                         TOST equivalence and one-sided non-inferiority tests
  *
  * Agents get distribution math wrong in predictable ways: hallucinated
  * z-table values, normal cdf/quantile off by decimals, wrong critical values

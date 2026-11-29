@@ -21,13 +21,57 @@ Sections mirror the test file so a reviewer can walk assertion -> anchor:
   A. legacy (v0.1.x) anchors — distributions, z-table, CI, events, t-table
   B. hypothesis_test anchors (v0.2.0)
   C. sample_size anchors (v0.2.0)
+  D. two_sample_test anchors (v0.3.0)
+  E. variance_ratio anchors (v0.4.0)
+  F. effect_size anchors (v0.4.0; exact noncentral-t interval in v0.5.0)
+  G. noncentral t CDF anchors (v0.5.0)
 
 Usage:
   python3 test/oracle/anchors.py            # print every anchor
   python3 test/oracle/anchors.py --check    # + published-constant self-checks
+
+Tier note (R67 pattern): the noncentral t distribution has no closed form, so
+section F/G needs ``scipy`` (``scipy.stats.nct`` — an implementation that shares
+no code with the TypeScript side, which ports Algorithm AS 243). Without scipy
+the script still runs the structural anchors and prints ``SKIP`` for the values
+that need the reference distribution, rather than inventing numbers.
 """
 
 import math
+import os
+import subprocess
+import sys
+
+try:  # optional, used only as an independent reference for the noncentral t
+    from scipy.stats import nct as _nct
+    HAVE_SCIPY = True
+except Exception:  # pragma: no cover - exercised only on hosts without scipy
+    _nct = None
+    HAVE_SCIPY = False
+
+
+def _reexec_with_scipy():
+    """Re-exec under an interpreter that has scipy, if this one does not.
+
+    The gate runs the oracle with whatever ``python3`` is on PATH — on this
+    machine that is a Hermes venv without scientific packages, while the system
+    interpreter has scipy. Silently falling back to the normal approximation
+    would let the printed anchors disagree with the tests depending on who ran
+    them (the exact failure mode R63 warns about), so the oracle moves itself to
+    an interpreter that can do the job and says so. ``DSH_ORACLE_NO_REEXEC=1``
+    disables this.
+    """
+    if HAVE_SCIPY or os.environ.get('DSH_ORACLE_NO_REEXEC') == '1':
+        return
+    for candidate in ('/usr/bin/python3', '/usr/local/bin/python3'):
+        if candidate == sys.executable or not os.path.exists(candidate):
+            continue
+        probe = subprocess.run([candidate, '-c', 'import scipy'], capture_output=True)
+        if probe.returncode == 0:
+            os.execv(candidate, [candidate, os.path.abspath(__file__), *sys.argv[1:]])
+
+
+_reexec_with_scipy()
 
 SQRT2 = math.sqrt(2.0)
 SQRT2PI = math.sqrt(2.0 * math.pi)
@@ -774,7 +818,7 @@ def cohen_magnitude(d):
     return 'large'
 
 
-def effect_size(m1, m2, sd1, sd2, n1, n2, conf=0.95, margin=None, alpha=0.05):
+def effect_size(m1, m2, sd1, sd2, n1, n2, conf=0.95, margin=None, alpha=0.05, ni_margin=None):
     df = n1 + n2 - 2
     pooled_var = ((n1 - 1) * sd1 ** 2 + (n2 - 1) * sd2 ** 2) / df
     pooled_sd = math.sqrt(pooled_var)
@@ -794,11 +838,31 @@ def effect_size(m1, m2, sd1, sd2, n1, n2, conf=0.95, margin=None, alpha=0.05):
         'correction': corr,
         'standardError': se,
         'criticalValue': z,
-        'lower': d - z * se,
-        'upper': d + z * se,
+        'normalLower': d - z * se,
+        'normalUpper': d + z * se,
         'cles': normal_cdf(d / math.sqrt(2.0)),
         'magnitude': cohen_magnitude(d),
     }
+    # Exact interval (v0.5.0): d*sqrt(n1*n2/(n1+n2)) ~ t'(df, d*sqrt(n1*n2/(n1+n2))),
+    # so the bounds are the noncentralities whose CDF at t_obs is alpha/2 and
+    # 1 - alpha/2, mapped back to the d scale. The reference CDF is scipy's,
+    # which shares no code with the AS 243 port in src/math.ts.
+    if HAVE_SCIPY:
+        n_eff = (n1 * n2) / (n1 + n2)
+        root = math.sqrt(n_eff)
+        t_obs = d * root
+        tail = (1.0 - conf) / 2.0
+        lo_ncp = solve_nct_ncp(t_obs, df, 1.0 - tail)
+        hi_ncp = solve_nct_ncp(t_obs, df, tail)
+        out['intervalMethod'] = 'noncentral-t'
+        out['lower'] = lo_ncp / root
+        out['upper'] = hi_ncp / root
+    else:
+        out['intervalMethod'] = 'normal-approximation'
+        out['lower'] = out['normalLower']
+        out['upper'] = out['normalUpper']
+    out['hedgesGLower'] = out['lower'] * corr
+    out['hedgesGUpper'] = out['upper'] * corr
     if margin is not None:
         se_diff = pooled_sd * math.sqrt(1.0 / n1 + 1.0 / n2)
         t_lower = (diff + margin) / se_diff
@@ -812,7 +876,63 @@ def effect_size(m1, m2, sd1, sd2, n1, n2, conf=0.95, margin=None, alpha=0.05):
             'tostP': max(p_lower, p_upper),
             'equivalent': max(p_lower, p_upper) < alpha,
         })
+    if ni_margin is not None:
+        se_diff = pooled_sd * math.sqrt(1.0 / n1 + 1.0 / n2)
+        t_ni = (diff + ni_margin) / se_diff
+        p_ni = 1.0 - t_cdf(t_ni, df)
+        out.update({
+            'nonInferiorityMargin': ni_margin,
+            'nonInferiorityP': p_ni,
+            'nonInferior': p_ni < alpha,
+        })
     return out
+
+
+# ----------------------------------------------------------------------
+# G. noncentral t (v0.5.0) — reference implementation, never the plugin's
+# ----------------------------------------------------------------------
+def nct_cdf(t, df, ncp):
+    """Reference noncentral t CDF: scipy.stats.nct (independent of AS 243)."""
+    if not HAVE_SCIPY:
+        raise RuntimeError('scipy is required for the noncentral-t reference')
+    return float(_nct.cdf(t, df, ncp))
+
+
+def nct_cdf_definition(t, df, ncp):
+    """CDF straight from its definition, E[Phi(t*sqrt(V/df) - ncp)], by quadrature.
+
+    A third path that uses no noncentral-t routine at all — it is what
+    ``--check`` uses to confirm the scipy reference itself, so a shared bug
+    between two implementations of the same series cannot pass unnoticed.
+
+    The integrand has two narrow features: the chi-square peak near df - 2 and
+    the Phi transition near df*(ncp/t)^2. Handing both to ``quad`` as break
+    points (and stopping at a finite bound where the chi-square tail is < 1e-40)
+    is what makes this accurate — plain adaptive quadrature over [0, inf] misses
+    the peak entirely at df = 1000.
+    """
+    from scipy.integrate import quad
+    from scipy.stats import chi2
+
+    def integrand(v):
+        if v <= 0.0:
+            return 0.0
+        return normal_cdf(t * math.sqrt(v / df) - ncp, 0.0, 1.0) * chi2.pdf(v, df)
+
+    upper = df + 40.0 * math.sqrt(2.0 * df) + 100.0
+    breaks = [df - 2.0, df, 2.0]
+    if t != 0.0 and ncp != 0.0:
+        breaks.append(df * (ncp / t) ** 2)
+    points = sorted(p for p in breaks if 0.0 < p < upper)
+    value, _err = quad(integrand, 0.0, upper, points=points, epsabs=1e-13, epsrel=1e-13, limit=400)
+    return value
+
+
+def solve_nct_ncp(t_obs, df, target):
+    """Invert the noncentral t CDF for ncp with scipy's own root finder."""
+    from scipy.optimize import brentq
+    value = brentq(lambda dd: nct_cdf(t_obs, df, dd) - target, -200.0, 200.0, xtol=1e-13)
+    return float(value[0] if isinstance(value, tuple) else value)
 
 
 vr = {}
@@ -835,17 +955,39 @@ eff = {}
 for label, kwargs, args in (
     ('5.2/4.6 sd=1.1/0.9 n=12/15', {}, (5.2, 4.6, 1.1, 0.9, 12, 15)),
     ('equal means n=20/20', {}, (4.0, 4.0, 1.0, 1.0, 20, 20)),
+    ('1/0 sd=1/1 n=2/2', {}, (1.0, 0.0, 1.0, 1.0, 2, 2)),
+    ('1/0 sd=1/1 n=200/200', {}, (1.0, 0.0, 1.0, 1.0, 200, 200)),
     ('0.05/0 sd=1/1 n=50/50 margin=0.5', {'margin': 0.5}, (0.05, 0.0, 1.0, 1.0, 50, 50)),
     ('0.6/0 sd=1/1 n=12/15 margin=0.5', {'margin': 0.5}, (0.6, 0.0, 1.0, 1.0, 12, 15)),
+    ('0.05/0 sd=1/1 n=50/50 margin=0.5 ni=0.3', {'margin': 0.5, 'ni_margin': 0.3}, (0.05, 0.0, 1.0, 1.0, 50, 50)),
+    ('5.2/4.6 sd=1.1/0.9 n=12/15 ni=0.2', {'ni_margin': 0.2}, (5.2, 4.6, 1.1, 0.9, 12, 15)),
 ):
     for key, value in effect_size(*args, **kwargs).items():
         eff[f'{label} {key}'] = value
 
 
+# G. noncentral t CDF anchors (v0.5.0). Values come from scipy; they are what
+# the AS 243 port in src/math.ts must reproduce.
+nct = {}
+if HAVE_SCIPY:
+    for label, (_t, _df, _ncp) in (
+        ('t=0.5 df=10 ncp=1', (0.5, 10.0, 1.0)),
+        ('t=-1.2 df=10 ncp=2', (-1.2, 10.0, 2.0)),
+        ('t=3 df=25 ncp=0.6', (3.0, 25.0, 0.6)),
+        ('t=-0.4 df=2 ncp=-3', (-0.4, 2.0, -3.0)),
+        ('t=2 df=1000 ncp=6', (2.0, 1000.0, 6.0)),
+        ('t=1.5 df=30 ncp=20', (1.5, 30.0, 20.0)),
+    ):
+        nct[f'{label} cdf'] = nct_cdf(_t, _df, _ncp)
+# The switch point where the AS 243 series can no longer start (|ncp| > 37.6).
+nct['approxLimit'] = 2.0 * math.log(2.0) * 1021.0
+nct['approxLimitSqrt'] = math.sqrt(nct['approxLimit'])
+
+
 def emit():
     for label, table in (('A legacy', legacy), ('B hypothesis_test', hyp), ('C sample_size', ss),
                          ('D two_sample_test', two), ('E variance_ratio', vr),
-                         ('F effect_size', eff)):
+                         ('F effect_size', eff), ('G noncentral_t', nct)):
         print(f"=== {label} ===")
         for key, value in table.items():
             if isinstance(value, float):
@@ -957,12 +1099,47 @@ def check():
     assert abs(eff['5.2/4.6 sd=1.1/0.9 n=12/15 cohensD'] - 0.6 / pool) < 1e-15
     assert abs(eff['5.2/4.6 sd=1.1/0.9 n=12/15 hedgesG']
                - eff['5.2/4.6 sd=1.1/0.9 n=12/15 cohensD'] * (1.0 - 3.0 / 99.0)) < 1e-15
-    # The interval is symmetric around d and strictly contains it.
-    for label in ('5.2/4.6 sd=1.1/0.9 n=12/15', 'equal means n=20/20'):
+    # The interval contains d either way. The exact (noncentral-t) bound is not
+    # symmetric around d — the noncentral t is skewed — so symmetry is only
+    # asserted for the normal approximation, and the exact interval must be at
+    # least as wide (the normal approximation drops the t tail).
+    for label in ('5.2/4.6 sd=1.1/0.9 n=12/15', 'equal means n=20/20', '1/0 sd=1/1 n=2/2'):
         d_probe = eff[f'{label} cohensD']
         lo, hi = eff[f'{label} lower'], eff[f'{label} upper']
+        nlo, nhi = eff[f'{label} normalLower'], eff[f'{label} normalUpper']
         assert lo < d_probe < hi
-        assert abs((lo + hi) / 2.0 - d_probe) < 1e-15
+        assert nlo < d_probe < nhi
+        assert abs((nlo + nhi) / 2.0 - d_probe) < 1e-15
+        assert (hi - lo) >= (nhi - nlo) - 1e-12
+    # --- noncentral t (v0.5.0) ---
+    if HAVE_SCIPY:
+        # Definition vs reference: quadrature of the defining integral must agree
+        # with scipy, so a shared bug in two series implementations cannot pass.
+        for t, df, ncp in ((0.5, 10.0, 1.0), (-1.2, 10.0, 2.0), (3.0, 25.0, 0.6), (2.0, 1000.0, 6.0)):
+            assert abs(nct_cdf_definition(t, df, ncp) - nct_cdf(t, df, ncp)) < 1e-9
+        # ncp = 0 collapses to the central t distribution.
+        for t, df in ((0.5, 10.0), (-2.0, 3.0), (1.9, 100.0)):
+            assert abs(nct_cdf(t, df, 0.0) - t_cdf(t, df)) < 1e-12
+        # F(t; ncp) = 1 - F(-t; -ncp).
+        for t, df, ncp in ((1.3, 12.0, 2.5), (-0.7, 5.0, -1.5)):
+            assert abs(nct_cdf(t, df, ncp) - (1.0 - nct_cdf(-t, df, -ncp))) < 1e-12
+        # A larger noncentrality shifts mass right, so the CDF falls.
+        prev = 2.0
+        for ncp in (-4.0, -2.0, 0.0, 2.0, 4.0):
+            cur = nct_cdf(1.0, 15.0, ncp)
+            assert cur < prev
+            prev = cur
+        # The exact bounds solve their own defining equation, on the d scale.
+        root = math.sqrt(12 * 15 / 27.0)
+        t_obs = eff['5.2/4.6 sd=1.1/0.9 n=12/15 cohensD'] * root
+        assert abs(nct_cdf(t_obs, 25.0, eff['5.2/4.6 sd=1.1/0.9 n=12/15 lower'] * root) - 0.975) < 1e-9
+        assert abs(nct_cdf(t_obs, 25.0, eff['5.2/4.6 sd=1.1/0.9 n=12/15 upper'] * root) - 0.025) < 1e-9
+        # Non-inferiority: the one-sided t tail against -margin, and the
+        # decision is that p < alpha (0.0239558 < 0.05 here).
+        assert eff['5.2/4.6 sd=1.1/0.9 n=12/15 ni=0.2 nonInferior'] is True
+        assert abs(eff['5.2/4.6 sd=1.1/0.9 n=12/15 ni=0.2 nonInferiorityP'] - 0.023955794898) < 1e-9
+    else:
+        print('SKIP noncentral-t self-checks (scipy unavailable)')
     # d = 0 means no separation: CLES is one half and the label is negligible.
     assert abs(eff['equal means n=20/20 cohensD']) < 1e-15
     assert abs(eff['equal means n=20/20 cles'] - 0.5) < 1e-15

@@ -22,7 +22,7 @@ dsh plugin --profile web add github:TYEclipse/dsh-probstat
 | `sample_size` | sample size for a target margin of error (mean, proportion) |
 | `two_sample_test` | two-group comparisons: difference of means (z / Welch / pooled) and of proportions |
 | `variance_ratio` | F test on two sample variances — pooled or Welch for the t test? |
-| `effect_size` | Cohen's d, its interval, CLES and a TOST equivalence test |
+| `effect_size` | Cohen's d, its exact noncentral-t interval, CLES, TOST equivalence and non-inferiority tests |
 
 ### dist_calc
 
@@ -99,13 +99,17 @@ The F test on `sd1² / sd2²` — the check behind the sentence "the variances w
 
 ### effect_size
 
-Cohen's d for two independent groups with the interval that says how precise it is — the number a p-value cannot give you. Give `mean1`, `mean2`, `sd1`, `sd2`, `n1`, `n2` (each `n >= 2`); optional `conf` (default `0.95`), and `equivalenceMargin` (positive, in the units of the means) plus `alpha` (default `0.05`) to run an equivalence test. Returns the raw difference, the pooled sd, d, Hedges g (small-sample correction), the d interval, the common-language effect size (probability that a random draw from group 1 exceeds one from group 2) and Cohen's conventional magnitude label.
+Cohen's d for two independent groups with the interval that says how precise it is — the number a p-value cannot give you. Give `mean1`, `mean2`, `sd1`, `sd2`, `n1`, `n2` (each `n >= 2`); optional `conf` (default `0.95`), `equivalenceMargin` / `nonInferiorityMargin` (positive, in the units of the means) with `alpha` (default `0.05`), and `intervalMethod` (`"exact"` by default, `"normal"` for the old shortcut). Returns the raw difference, the pooled sd, d, Hedges g (small-sample correction), the d interval, the common-language effect size (probability that a random draw from group 1 exceeds one from group 2) and Cohen's conventional magnitude label.
 
-- `mean1: 5.2, mean2: 4.6, sd1: 1.1, sd2: 0.9, n1: 12, n2: 15` → d `0.60424462`, Hedges g `0.58593418`, 95% interval `[-0.1717658, 1.380255]`, CLES `0.66540697`, magnitude `medium` — note that the interval still spans 0, i.e. "medium-sized but imprecise", not "significant"
+The interval is the **exact noncentral-t inversion** (Steiger & Fouladi): `d·√(n1n2/(n1+n2))` follows a noncentral t with `df = n1+n2-2` and noncentrality `d·√(n1n2/(n1+n2))`, so the bounds are the noncentralities whose CDF at the observed statistic is `α/2` and `1-α/2`. `intervalMethod` says which route was used, and the large-sample approximation is still reported as `normalLower` / `normalUpper` so the shortcut's cost stays visible. `hedgesGLower` / `hedgesGUpper` are the same bounds on the corrected scale.
+
+- `mean1: 5.2, mean2: 4.6, sd1: 1.1, sd2: 0.9, n1: 12, n2: 15` → d `0.60424462`, Hedges g `0.58593418`, 95% interval `[-0.17866185, 1.3756663]` (normal approximation `[-0.1717658, 1.380255]`), CLES `0.66540697`, magnitude `medium` — note that the interval still spans 0, i.e. "medium-sized but imprecise", not "significant"
+- `mean1: 1, mean2: 0, sd1: 1, sd2: 1, n1: 2, n2: 2` → df `2`, interval `[-1.2494612, 3.0712993]` versus the normal approximation's `[-1.0788557, 3.0788557]`: at two observations per group the shortcut is short exactly where the answer is least certain
 - `mean1: 0.05, mean2: 0, sd1: 1, sd2: 1, n1: 50, n2: 50, equivalenceMargin: 0.5` → TOST p `0.013342614` (lower `0.003548887`, upper `0.013342614`) → equivalent at 0.05
 - `mean1: 0.6, mean2: 0, sd1: 1, sd2: 1, n1: 12, n2: 15, equivalenceMargin: 0.5` → the same margin is **not** established (p `0.60081641`)
+- `mean1: 5.2, mean2: 4.6, sd1: 1.1, sd2: 0.9, n1: 12, n2: 15, nonInferiorityMargin: 0.2` → one-sided p `0.0239558` → non-inferior at 0.05 (the same data against a margin of `0.02` gives p `0.0597409` → not established)
 
-Two boundaries worth knowing: a small p-value answers "is there an effect", while d answers "how big", and neither answers "is it big enough to ignore" — that is the equivalence test's job, and it needs a margin you choose. The interval around d is the large-sample normal approximation, so it is optimistic at small n; the TOST is run on the **raw mean difference**, so `equivalenceMargin` is in the units of the means, not in d.
+Three boundaries worth knowing: a small p-value answers "is there an effect", while d answers "how big", and neither answers "is it big enough to ignore" — that is the equivalence test's job, and it needs a margin you choose. Non-inferiority is the **one-sided** sibling: it tests `H0: difference <= -margin` against `H1: difference > -margin`, so a passing result claims only "not worse by more than the margin" — never superiority, and never equivalence in both directions. Both tests are run on the **raw mean difference**, so the margins are in the units of the means, not in d. The interval assumes the pooled-sd normal-theory model (the same assumption d already makes) and is only as exact as the noncentral t evaluation — see the note below.
 
 ## Numerics & precision
 
@@ -117,7 +121,8 @@ Two boundaries worth knowing: a small p-value answers "is there an effect", whil
 - Hypothesis tests: p-values from the same cdf primitives; critical values via the quantile functions. Wilson sample size: binary search on a half-width that is strictly decreasing in n.
 - Two-sample tests: the Welch–Satterthwaite df is used as-is (fractional), never rounded; the pooled kind reports its pooled variance so the assumption is checkable.
 - F distribution: `P(F ≤ x) = I_y(df1/2, df2/2)` with `y = df1·x/(df1·x + df2)`, i.e. the same regularized incomplete beta the t distribution uses; critical values by bisection. Cross-checked against published F-table values (F(0.95; 2, 10) = 4.102821, F(0.95; 5, 20) = 2.710890, F(0.95; 1, 1) = 161.4476).
-- Effect size: d is the difference over the pooled sd; the interval is the large-sample normal approximation (`SE(d) = √((n1+n2)/(n1·n2) + d²/(2(n1+n2)))`), Hedges g applies the `1 − 3/(4·df − 1)` correction, and the equivalence test is a TOST on the raw difference with two one-sided t-tests at the pooled df.
+- Effect size: d is the difference over the pooled sd; the interval is the **exact noncentral-t inversion** described above (the large-sample approximation is still reported as `normalLower`/`normalUpper`, with `SE(d) = √((n1+n2)/(n1·n2) + d²/(2(n1+n2)))`), Hedges g applies the `1 − 3/(4·df − 1)` correction, and the equivalence / non-inferiority tests are one- and two-sided t-tests on the raw difference at the pooled df.
+- Noncentral t: Algorithm AS 243 (Lenth 1989), the twin series R uses for `pt(t, df, ncp = …)`, not a new approximation. Measured against `scipy.stats.nct` on a 1080-point grid (df 2–1000, |ncp| ≤ 20, |t| ≤ 30) the absolute agreement is ≤ 1e-7 and typically ~1e-9 near the 0.025/0.975 quantiles the interval inverts; in the far tails the relative error grows (6e-5 at CDF 1e-3) because the series stops when its Poisson weights are exhausted. Past `|ncp| ≈ 37.6` the starting term `exp(-ncp²/2)` underflows, so the Abramowitz & Stegun 26.7.10 normal approximation takes over — the same switch R makes — and `intervalMethod` says so instead of pretending otherwise.
 - All validation errors return `valid: false` with an explanatory `error` string; no tool ever throws on bad numeric input.
 
 ## Development
@@ -125,7 +130,7 @@ Two boundaries worth knowing: a small p-value answers "is there an effect", whil
 ```bash
 pnpm install
 pnpm build
-pnpm test   # 70 tests; anchors from test/oracle/anchors.py (independent Python oracle)
+pnpm test   # 83 tests; anchors from test/oracle/anchors.py (independent Python oracle)
 pnpm lint
 ```
 

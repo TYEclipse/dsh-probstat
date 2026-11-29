@@ -270,8 +270,13 @@ export interface EffectSizeResult {
     conf?: number;
     standardError?: number;
     criticalValue?: number;
+    intervalMethod?: string;
     lower?: number;
     upper?: number;
+    hedgesGLower?: number;
+    hedgesGUpper?: number;
+    normalLower?: number;
+    normalUpper?: number;
     commonLanguageEffectSize?: number;
     magnitude?: string;
     equivalenceMargin?: number;
@@ -279,6 +284,9 @@ export interface EffectSizeResult {
     tostUpper?: number;
     tostP?: number;
     equivalent?: boolean;
+    nonInferiorityMargin?: number;
+    nonInferiorityP?: number;
+    nonInferior?: boolean;
     alpha?: number;
     note?: string;
     error?: string;
@@ -292,6 +300,8 @@ export interface EffectSizeArgs {
     n2?: number;
     conf?: number;
     equivalenceMargin?: number;
+    nonInferiorityMargin?: number;
+    intervalMethod?: string;
     alpha?: number;
 }
 /**

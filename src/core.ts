@@ -25,6 +25,8 @@ import {
   normalCdf,
   normalPdf,
   normalQuantile,
+  noncentralTCdf,
+  noncentralTIsApproximate,
   poissonCdf,
   poissonPmf,
   poissonQuantile,
@@ -1128,8 +1130,13 @@ export interface EffectSizeResult {
   conf?: number
   standardError?: number
   criticalValue?: number
+  intervalMethod?: string
   lower?: number
   upper?: number
+  hedgesGLower?: number
+  hedgesGUpper?: number
+  normalLower?: number
+  normalUpper?: number
   commonLanguageEffectSize?: number
   magnitude?: string
   equivalenceMargin?: number
@@ -1137,6 +1144,9 @@ export interface EffectSizeResult {
   tostUpper?: number
   tostP?: number
   equivalent?: boolean
+  nonInferiorityMargin?: number
+  nonInferiorityP?: number
+  nonInferior?: boolean
   alpha?: number
   note?: string
   error?: string
@@ -1151,6 +1161,8 @@ export interface EffectSizeArgs {
   n2?: number
   conf?: number
   equivalenceMargin?: number
+  nonInferiorityMargin?: number
+  intervalMethod?: string
   alpha?: number
 }
 
@@ -1197,6 +1209,14 @@ export function effectSize(args: EffectSizeArgs): EffectSizeResult {
   if (margin !== undefined && (!Number.isFinite(margin) || margin <= 0)) {
     return { valid: false, error: `equivalenceMargin must be a finite number > 0 (got ${args.equivalenceMargin})` }
   }
+  const niMargin = args.nonInferiorityMargin
+  if (niMargin !== undefined && (!Number.isFinite(niMargin) || niMargin <= 0)) {
+    return { valid: false, error: `nonInferiorityMargin must be a finite number > 0 (got ${args.nonInferiorityMargin})` }
+  }
+  const method = args.intervalMethod ?? 'exact'
+  if (method !== 'exact' && method !== 'normal') {
+    return { valid: false, error: `intervalMethod must be "exact" or "normal" (got ${args.intervalMethod})` }
+  }
 
   const sd1 = args.sd1!
   const sd2 = args.sd2!
@@ -1208,6 +1228,23 @@ export function effectSize(args: EffectSizeArgs): EffectSizeResult {
   const correction = 1 - 3 / (4 * df - 1)
   const standardError = Math.sqrt((n1 + n2) / (n1 * n2) + (d * d) / (2 * (n1 + n2)))
   const criticalValue = normalQuantile((1 + conf) / 2, 0, 1)
+  const normalLower = d - criticalValue * standardError
+  const normalUpper = d + criticalValue * standardError
+  const nEff = (n1 * n2) / (n1 + n2)
+  const exact = method === 'exact' ? exactDInterval(d, df, nEff, conf) : undefined
+  const lower = exact === undefined ? normalLower : exact.lower
+  const upper = exact === undefined ? normalUpper : exact.upper
+  const intervalMethod = exact === undefined ? 'normal-approximation' : 'noncentral-t'
+  const notes: string[] = []
+  if (exact === undefined) {
+    notes.push(method === 'normal'
+      ? 'the interval is the large-sample normal approximation (intervalMethod "normal"): it understates the uncertainty of d at small n'
+      : `the noncentral-t interval could not be bracketed at df = ${df} for this d, so the large-sample normal approximation is reported instead — at this sample size it is optimistic`)
+  } else if (exact.approximate) {
+    notes.push('the interval is inverted from the noncentral t CDF, but this interval needs a noncentrality past the series\' reach (|ncp| > 37.6), so its far tail used the A&S normal approximation — treat the bounds as approximate to a few 1e-4 in d')
+  } else {
+    notes.push('the interval is the exact noncentral-t inversion of Steiger & Fouladi, solved numerically at this df; the normal-approximation interval is reported alongside so the small-sample cost of the shortcut stays visible')
+  }
   const result: EffectSizeResult = {
     valid: true,
     mean1: args.mean1!,
@@ -1221,8 +1258,13 @@ export function effectSize(args: EffectSizeArgs): EffectSizeResult {
     conf,
     standardError,
     criticalValue,
-    lower: d - criticalValue * standardError,
-    upper: d + criticalValue * standardError,
+    intervalMethod,
+    lower,
+    upper,
+    hedgesGLower: lower * correction,
+    hedgesGUpper: upper * correction,
+    normalLower,
+    normalUpper,
     commonLanguageEffectSize: normalCdf(d / Math.SQRT2, 0, 1),
     magnitude: magnitudeLabel(d),
   }
@@ -1241,12 +1283,71 @@ export function effectSize(args: EffectSizeArgs): EffectSizeResult {
     result.tostP = tostP
     result.equivalent = tostP < alpha
     result.alpha = alpha
-    result.note = result.equivalent
+    notes.push(result.equivalent
       ? `the mean difference lies within +/-${fmtNumber(margin)} at alpha = ${fmtNumber(alpha)} — equivalence is established only for this margin on the raw difference, not for d`
-      : `equivalence is not established at alpha = ${fmtNumber(alpha)} for a margin of ${fmtNumber(margin)}: the larger of the two one-sided p-values is ${fmtNumber(tostP)}, so the data are compatible with a difference outside the margin`
+      : `equivalence is not established at alpha = ${fmtNumber(alpha)} for a margin of ${fmtNumber(margin)}: the larger of the two one-sided p-values is ${fmtNumber(tostP)}, so the data are compatible with a difference outside the margin`)
   }
 
+  if (niMargin !== undefined) {
+    const seDiff = pooledSd * Math.sqrt(1 / n1 + 1 / n2)
+    const pValue = 1 - tCdf((difference + niMargin) / seDiff, df)
+    result.nonInferiorityMargin = niMargin
+    result.nonInferiorityP = pValue
+    result.nonInferior = pValue < alpha
+    result.alpha = alpha
+    notes.push(result.nonInferior
+      ? `non-inferiority is established at alpha = ${fmtNumber(alpha)} for a margin of ${fmtNumber(niMargin)}: the difference is significantly above -${fmtNumber(niMargin)} (one-sided p = ${fmtNumber(pValue)}) — this claims only "not worse by more than the margin", never superiority`
+      : `non-inferiority is not established at alpha = ${fmtNumber(alpha)} for a margin of ${fmtNumber(niMargin)}: the one-sided p-value is ${fmtNumber(pValue)}, so a shortfall as large as the margin is still compatible with the data`)
+  }
+
+  result.note = notes.join('; ')
   return result
+}
+
+interface ExactInterval {
+  lower: number
+  upper: number
+  approximate: boolean
+}
+
+/**
+ * Solve P(T <= tObs | df, ncp) = target for ncp by bisection. The noncentral t
+ * CDF is strictly decreasing in ncp, so the bracket [lo, hi] with
+ * F(lo) > target > F(hi) holds exactly one root.
+ */
+function solveNoncentrality(tObs: number, df: number, target: number): number | undefined {
+  let lo = -200
+  let hi = 200
+  if (!(noncentralTCdf(tObs, df, lo) >= target)) return undefined
+  if (!(noncentralTCdf(tObs, df, hi) <= target)) return undefined
+  for (let i = 0; i < 120; i++) {
+    const mid = 0.5 * (lo + hi)
+    if (noncentralTCdf(tObs, df, mid) > target) {
+      lo = mid
+    } else {
+      hi = mid
+    }
+  }
+  return 0.5 * (lo + hi)
+}
+
+/**
+ * Exact (Steiger & Fouladi) confidence interval for Cohen's d: with
+ * t_obs = d*sqrt(n1*n2/(n1+n2)) ~ t'(df, d*sqrt(n1*n2/(n1+n2))), the bounds are
+ * the noncentralities whose CDF at t_obs is alpha/2 and 1 - alpha/2, mapped
+ * back to the d scale. Assumes the pooled-sd normal-theory model — the same
+ * assumption the point estimate already makes.
+ */
+function exactDInterval(d: number, df: number, nEff: number, conf: number): ExactInterval | undefined {
+  if (!(nEff > 0)) return undefined
+  const root = Math.sqrt(nEff)
+  const tObs = d * root
+  const alphaHalf = (1 - conf) / 2
+  const deltaLower = solveNoncentrality(tObs, df, 1 - alphaHalf)
+  const deltaUpper = solveNoncentrality(tObs, df, alphaHalf)
+  if (deltaLower === undefined || deltaUpper === undefined) return undefined
+  const approximate = noncentralTIsApproximate(deltaLower) || noncentralTIsApproximate(deltaUpper)
+  return { lower: deltaLower / root, upper: deltaUpper / root, approximate }
 }
 
 /** Compact numeric rendering for note strings (never exponent-soup). */
